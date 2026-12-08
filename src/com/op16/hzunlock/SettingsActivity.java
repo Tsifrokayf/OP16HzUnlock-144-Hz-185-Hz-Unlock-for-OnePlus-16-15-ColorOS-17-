@@ -60,6 +60,14 @@ public class SettingsActivity extends Activity {
     private GitHubUpdater.UpdateResult mLatestResult = null;
     private boolean mBusy = false;
 
+    private final List<Button> mAutoChipButtons = new ArrayList<>();
+    private final List<Integer> mAutoChipValues = new ArrayList<>();
+    private Switch mSwAutoKeep60;
+    private TextView mTvAutoState;
+    private boolean mUpdatingAutoUi = false;
+    private int mAutoTargetHz = 0;
+    private boolean mAutoKeep60 = true;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -168,7 +176,10 @@ public class SettingsActivity extends Activity {
         sub.setLayoutParams(slp);
         root.addView(sub);
 
-        // Card 1: GitHub Auto-Updater
+        // Card 1: Manual Auto-Mode ("Автовыбор") Behavior Control (instant, no reboot)
+        root.addView(buildAutoModeCard());
+
+        // Card 2: GitHub Auto-Updater
         LinearLayout updCard = makeCard("🔄 Обновления через GitHub");
 
         LinearLayout swRow = new LinearLayout(this);
@@ -310,6 +321,230 @@ public class SettingsActivity extends Activity {
         root.addView(note);
 
         setContentView(scroll);
+        syncAutoModeUiFromSettings();
+    }
+
+    private List<Integer> getSupportedAutoTargetOptions() {
+        List<Integer> opts = new ArrayList<>();
+        opts.add(Integer.valueOf(0)); // 0 = Stock ColorOS (90/120 Hz)
+        try {
+            DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            Display d = (dm != null) ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            if (d != null) {
+                List<Integer> hw = new ArrayList<>();
+                for (Display.Mode m : d.getSupportedModes()) {
+                    int hz = Math.round(m.getRefreshRate());
+                    if (hz >= 115 && !hw.contains(Integer.valueOf(hz))) {
+                        hw.add(Integer.valueOf(hz));
+                    }
+                }
+                Collections.sort(hw);
+                opts.addAll(hw);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (opts.size() == 1) {
+            opts.add(Integer.valueOf(120));
+            opts.add(Integer.valueOf(144));
+            opts.add(Integer.valueOf(165));
+        }
+        return opts;
+    }
+
+    private LinearLayout buildAutoModeCard() {
+        LinearLayout card = makeCard("🎛️ Режим «Автовыбор» (настройка)");
+
+        TextView desc = new TextView(this);
+        desc.setText("Частота для обычных приложений, когда в Настройках выбран «Автовыбор». LTPO (до 1 Гц) сохраняется, применяется сразу без ребута.");
+        desc.setTextColor(TEXT_MUTED);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        dlp.bottomMargin = dp(10);
+        desc.setLayoutParams(dlp);
+        card.addView(desc);
+
+        mAutoChipButtons.clear();
+        mAutoChipValues.clear();
+        List<Integer> opts = getSupportedAutoTargetOptions();
+
+        // Arrange chips cleanly in rows of at most 5 buttons so text never clips
+        int perRow = (opts.size() <= 5) ? opts.size() : 4;
+        LinearLayout row = null;
+        for (int i = 0; i < opts.size(); i++) {
+            if (i % perRow == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                if (i > 0) {
+                    rlp.topMargin = dp(6);
+                }
+                row.setLayoutParams(rlp);
+                card.addView(row);
+            }
+            final int hzVal = opts.get(i).intValue();
+            Button chip = new Button(this);
+            chip.setText(hzVal == 0 ? "Штатно" : (hzVal + " Гц"));
+            chip.setAllCaps(false);
+            chip.setSingleLine(true);
+            chip.setTextColor(TEXT_MAIN);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+            chip.setMinimumWidth(0);
+            chip.setMinWidth(0);
+            chip.setMinimumHeight(dp(38));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i % perRow > 0) {
+                clp.leftMargin = dp(6);
+            }
+            chip.setLayoutParams(clp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applyAutoSetting(hzVal, mAutoKeep60);
+                }
+            });
+            mAutoChipButtons.add(chip);
+            mAutoChipValues.add(Integer.valueOf(hzVal));
+            row.addView(chip);
+        }
+
+        LinearLayout swRow = new LinearLayout(this);
+        swRow.setOrientation(LinearLayout.HORIZONTAL);
+        swRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        srlp.topMargin = dp(12);
+        swRow.setLayoutParams(srlp);
+
+        TextView swLbl = new TextView(this);
+        swLbl.setText("Сохранять 60 Гц в видео, картах и камере");
+        swLbl.setTextColor(TEXT_MAIN);
+        swLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        swLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mSwAutoKeep60 = new Switch(this);
+        mSwAutoKeep60.setChecked(true);
+        mSwAutoKeep60.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (mUpdatingAutoUi) {
+                    return;
+                }
+                applyAutoSetting(mAutoTargetHz, isChecked);
+            }
+        });
+        swRow.addView(swLbl);
+        swRow.addView(mSwAutoKeep60);
+        card.addView(swRow);
+
+        mTvAutoState = new TextView(this);
+        mTvAutoState.setTextColor(0xFF93C5FD);
+        mTvAutoState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        stlp.topMargin = dp(8);
+        mTvAutoState.setLayoutParams(stlp);
+        card.addView(mTvAutoState);
+
+        return card;
+    }
+
+    private void syncAutoModeUiFromSettings() {
+        int hz = 0;
+        boolean keep60 = true;
+        try {
+            hz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, 0);
+            keep60 = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_KEEP_60, 1) != 0;
+        } catch (Throwable ignored) {
+        }
+        if (hz > 0 && hz < 90) {
+            hz = 0;
+        }
+        mAutoTargetHz = hz;
+        mAutoKeep60 = keep60;
+        renderAutoModeUi();
+    }
+
+    private void renderAutoModeUi() {
+        mUpdatingAutoUi = true;
+        try {
+            for (int i = 0; i < mAutoChipButtons.size(); i++) {
+                int val = mAutoChipValues.get(i).intValue();
+                boolean selected = (val == mAutoTargetHz);
+                Button b = mAutoChipButtons.get(i);
+                b.setBackground(roundedBox(selected ? ACCENT_BLUE : BTN_DARK, selected ? 0xFF60A5FA : BORDER_CARD, 9));
+                b.setTextColor(selected ? Color.WHITE : TEXT_MAIN);
+            }
+            if (mSwAutoKeep60 != null) {
+                mSwAutoKeep60.setChecked(mAutoKeep60);
+                mSwAutoKeep60.setEnabled(mAutoTargetHz > 0);
+                mSwAutoKeep60.setAlpha(mAutoTargetHz > 0 ? 1.0f : 0.45f);
+            }
+            if (mTvAutoState != null) {
+                if (mAutoTargetHz <= 0) {
+                    mTvAutoState.setTextColor(TEXT_MUTED);
+                    mTvAutoState.setText("Сейчас: штатно ColorOS (90 Гц в приложениях, 120 Гц в системе).");
+                } else if (mAutoKeep60) {
+                    mTvAutoState.setTextColor(0xFF86EFAC);
+                    mTvAutoState.setText("Сейчас: до " + mAutoTargetHz + " Гц в приложениях · 60 Гц в видео/камере сохраняются · LTPO активен.");
+                } else {
+                    mTvAutoState.setTextColor(0xFF93C5FD);
+                    mTvAutoState.setText("Сейчас: до " + mAutoTargetHz + " Гц везде (включая 60-Гц приложения, кроме камеры/AOD) · LTPO активен.");
+                }
+            }
+        } finally {
+            mUpdatingAutoUi = false;
+        }
+    }
+
+    private boolean writeGlobalInt(String key, int value) {
+        try {
+            Settings.Global.putInt(getContentResolver(), key, value);
+            return true;
+        } catch (Throwable ignored) {
+        }
+        String res = GitHubUpdater.runSu("settings put global " + key + " " + value);
+        return res.startsWith("OK:");
+    }
+
+    private void applyAutoSetting(final int targetHz, final boolean keep60) {
+        mAutoTargetHz = targetHz;
+        mAutoKeep60 = keep60;
+        renderAutoModeUi();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok1 = writeGlobalInt(RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, targetHz);
+                final boolean ok2 = writeGlobalInt(RefreshRateUnlockHook.KEY_AUTO_KEEP_60, keep60 ? 1 : 0);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok1 && ok2) {
+                            String msg = (targetHz <= 0)
+                                ? "Автовыбор: штатный режим ColorOS (90/120 Гц)"
+                                : ("Автовыбор: до " + targetHz + " Гц" + (keep60 ? " (60 Гц в видео ✓)" : " (везде)"));
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAutoModeUiFromSettings();
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Нужен Root (выдайте su для OP15/16 Hz Unlock), чтобы сохранить настройку Автовыбора",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzAutoCfg").start();
     }
 
     private void refreshDeviceInfo() {
@@ -356,10 +591,17 @@ public class SettingsActivity extends Activity {
             int choice = Settings.Secure.getInt(getContentResolver(), "choice_mode_rate", -1);
             float minR = Settings.System.getFloat(getContentResolver(), "min_refresh_rate", -1f);
             float peakR = Settings.System.getFloat(getContentResolver(), "peak_refresh_rate", -1f);
+            int autoHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, 0);
+            boolean autoKeep60 = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_KEEP_60, 1) != 0;
             sb.append(String.format(
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
             ));
+            sb.append("Автовыбор: ").append(
+                autoHz <= 0
+                    ? "штатно (90/120 Гц)\n"
+                    : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓\n" : " · принудительно\n"))
+            );
         } catch (Throwable ignored) {
         }
 

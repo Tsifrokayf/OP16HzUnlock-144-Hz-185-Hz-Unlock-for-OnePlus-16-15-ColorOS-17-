@@ -41,6 +41,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
     private static final String KEY_REFRESH_MODE = "oplus_customize_screen_refresh_rate";
     private static final String KEY_CHOICE_RATE = "choice_mode_rate";
+    public static final String KEY_AUTO_TARGET_HZ = "op16hz_auto_target_hz";
+    public static final String KEY_AUTO_KEEP_60 = "op16hz_auto_keep_60";
 
     // Hardware paths for OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd DDIC 200.55 Hz OC
     private static final String PATH_WRITE_PANEL_REG = "/sys/kernel/oplus_display/write_panel_reg";
@@ -98,9 +100,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile DdicOverclockController sDdicController = null;
     private static volatile Object sExternalRrMgr = null;
     private static volatile Object sPolicyImpl = null;
+    private static volatile Object sSettingsObserver = null;
     private static volatile Object sRefreshRateCore = null;
     private static volatile boolean sWant200Hz = false;
     private static volatile int sSettingMode = 0;
+    private static volatile int sAutoTargetHz = 0;
+    private static volatile boolean sAutoKeep60 = true;
     private static volatile float sHighTempCapHz = 0.0f;
     private static volatile float sBatteryTempC = 0.0f;
     private static volatile boolean sThermalThrottleLatched = false;
@@ -113,6 +118,76 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return Boolean.FALSE;
         }
     };
+
+    private static void reloadAutoConfig(ContentResolver cr) {
+        if (cr == null) {
+            return;
+        }
+        try {
+            int hz = Settings.Global.getInt(cr, KEY_AUTO_TARGET_HZ, 0);
+            if (hz > 0 && hz < 90) {
+                hz = 0;
+            }
+            boolean keep60 = Settings.Global.getInt(cr, KEY_AUTO_KEEP_60, 1) != 0;
+            sAutoTargetHz = hz;
+            sAutoKeep60 = keep60;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static int resolveAutoPreferredMode(int orig, Object policyOuter) {
+        int targetHzInt = sAutoTargetHz;
+        if (targetHzInt <= 0) {
+            return orig;
+        }
+        if (isAodMode(orig)) {
+            return orig;
+        }
+        if (policyOuter != null) {
+            try {
+                if (Boolean.TRUE.equals(XposedHelpers.callMethod(policyOuter, "isCameraOpening"))) {
+                    return orig;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        int targetMode = hzToRateIndex(targetHzInt);
+        float targetHz = rateIndexToHz(targetMode);
+        if (targetHz <= 0.0f) {
+            return orig;
+        }
+        if (orig == 2 && sAutoKeep60) {
+            return 2;
+        }
+        if (orig > 0) {
+            float origHz = rateIndexToHz(orig);
+            if (origHz >= targetHz - 0.5f) {
+                return orig;
+            }
+        }
+        return targetMode;
+    }
+
+    private static void triggerAutoModeRefresh() {
+        if (sSettingMode != 0) {
+            return;
+        }
+        Object obs = sSettingsObserver;
+        if (obs != null) {
+            try {
+                XposedHelpers.callMethod(obs, "onRefreshRateSettingChange", Boolean.TRUE);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "triggerAutoModeRefresh(obs) error: " + t);
+            }
+        }
+        Object policy = sPolicyImpl;
+        if (policy != null) {
+            try {
+                XposedHelpers.callMethod(policy, "requestUpadate", "op16hz_auto_cfg");
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     private static int getSecureIntUser0(ContentResolver cr, String key, int defVal) {
         if (cr == null) {
@@ -853,7 +928,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
 
         void start() {
-            // 1. Observe both choice_mode_rate (185 <-> 200) and oplus_customize_screen_refresh_rate (Auto/60/120/144/165/185)
+            // 1. Observe choice_mode_rate, oplus_customize_screen_refresh_rate, and live Auto-mode config keys
             ContentObserver observer = new ContentObserver(mHandler) {
                 @Override
                 public void onChange(boolean selfChange) {
@@ -867,6 +942,27 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             };
             mResolver.registerContentObserver(Settings.Secure.getUriFor(KEY_CHOICE_RATE), false, observer);
             mResolver.registerContentObserver(Settings.Secure.getUriFor(KEY_REFRESH_MODE), false, observer);
+
+            ContentObserver autoCfgObserver = new ContentObserver(mHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    onAutoConfigChanged();
+                }
+
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    onAutoConfigChanged();
+                }
+
+                private void onAutoConfigChanged() {
+                    reloadAutoConfig(mResolver);
+                    XposedBridge.log(TAG + "Auto config updated: targetHz=" + sAutoTargetHz + " keep60=" + sAutoKeep60 + " curMode=" + sSettingMode);
+                    triggerAutoModeRefresh();
+                }
+            };
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_TARGET_HZ), false, autoCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_KEEP_60), false, autoCfgObserver);
+            reloadAutoConfig(mResolver);
 
             // 2. Observe display power state transitions (OFF / DOZE / DOZE_SUSPEND -> ON)
             final DisplayManager dm = (DisplayManager) mContext.getSystemService(Context.DISPLAY_SERVICE);
@@ -1079,7 +1175,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.3)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.4)...");
 
         try {
             sRrUtilsClass = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateUtils", cl);
@@ -1162,7 +1258,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
 
         // 1. OplusRefreshRateConfigs.getDefaultRateId(int pickMode)
-        // Map 4->4 (144Hz), 7->7 (165Hz), 8->8 (185Hz/200Hz OC) instead of stock 3 (120Hz)
+        // Map 4->4 (144Hz), 7->7 (165Hz), 8->8 (185Hz/200Hz OC), and Auto (0) -> user-configured sAutoTargetHz
         try {
             XposedHelpers.findAndHookMethod(
                 "com.android.server.wm.OplusRefreshRateConfigs", cl,
@@ -1173,6 +1269,11 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         int pickMode = (Integer) param.args[0];
                         if (isUnlockedHighMode(pickMode)) {
                             param.setResult(pickMode);
+                        } else if (pickMode == 0 && sAutoTargetHz > 0) {
+                            int autoMode = hzToRateIndex(sAutoTargetHz);
+                            if (autoMode > 0) {
+                                param.setResult(Integer.valueOf(autoMode));
+                            }
                         }
                     }
                 }
@@ -1211,11 +1312,19 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         try {
                             Object outer = XposedHelpers.getObjectField(param.thisObject, "this$0");
                             if (outer == null) return;
+                            sPolicyImpl = outer;
                             int settingMode = (Integer) XposedHelpers.callMethod(outer, "getCurrentSettingMode");
+                            int orig = (Integer) param.getResult();
+                            if (settingMode == 0 && sAutoTargetHz > 0) {
+                                int resolved = resolveAutoPreferredMode(orig, outer);
+                                if (resolved != orig) {
+                                    param.setResult(Integer.valueOf(resolved));
+                                }
+                                return;
+                            }
                             if (!isUnlockedHighMode(settingMode)) {
                                 return;
                             }
-                            int orig = (Integer) param.getResult();
                             if (isAodMode(orig)) {
                                 return;
                             }
@@ -1247,11 +1356,19 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         try {
+                            sPolicyImpl = param.thisObject;
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
+                            int orig = (Integer) param.args[0];
+                            if (settingMode == 0 && sAutoTargetHz > 0) {
+                                int resolved = resolveAutoPreferredMode(orig, param.thisObject);
+                                if (resolved != orig) {
+                                    param.args[0] = Integer.valueOf(resolved);
+                                }
+                                return;
+                            }
                             if (!isUnlockedHighMode(settingMode)) {
                                 return;
                             }
-                            int orig = (Integer) param.args[0];
                             if (isAodMode(orig)) {
                                 return;
                             }
@@ -1283,7 +1400,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         try {
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
-                            if (isUnlockedHighMode(settingMode)) {
+                            if (isUnlockedHighMode(settingMode) || (settingMode == 0 && sAutoTargetHz >= 144)) {
                                 param.setResult(param.args[0]);
                             }
                         } catch (Throwable ignored) {
@@ -1307,6 +1424,11 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
                             if (isUnlockedHighMode(settingMode)) {
                                 param.setResult(settingMode);
+                            } else if (settingMode == 0 && sAutoTargetHz >= 144) {
+                                int autoMode = hzToRateIndex(sAutoTargetHz);
+                                if (autoMode > 0) {
+                                    param.setResult(Integer.valueOf(autoMode));
+                                }
                             }
                         } catch (Throwable ignored) {
                         }
@@ -1332,11 +1454,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
+                            sSettingsObserver = param.thisObject;
                             Context ctx = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
                             if (ctx == null) {
                                 return;
                             }
                             ContentResolver cr = ctx.getContentResolver();
+                            reloadAutoConfig(cr);
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
                             int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
                             if (isUnlockedHighMode(rawMode)) {
@@ -1356,6 +1480,15 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                     XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
                                 } catch (Throwable ignored) {
                                 }
+                                if (rawMode == 0 && sAutoTargetHz > 0) {
+                                    int autoMode = hzToRateIndex(sAutoTargetHz);
+                                    if (autoMode > 0) {
+                                        try {
+                                            XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", autoMode);
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                }
                             }
                             sSettingMode = pickMode;
                             int defRateId = pickMode;
@@ -1363,7 +1496,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 defRateId = XposedHelpers.getIntField(param.thisObject, "mCurrentDefaultRateId");
                             } catch (Throwable ignored) {
                             }
-                            XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " pick=" + pickMode + " defId=" + defRateId);
+                            XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " pick=" + pickMode + " defId=" + defRateId + " autoHz=" + sAutoTargetHz);
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "onRefreshRateSettingChange error: " + t);
                         }
@@ -1470,13 +1603,25 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + "Hook resetMinRefreshRate failed: " + t);
             }
 
-            // 8. SettingsObserver constructors -> eager DDIC controller init on boot
+            // 8. SettingsObserver constructors -> eager DDIC controller + Auto config init on boot
             XposedBridge.hookAllConstructors(observerCls, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
+                        sSettingsObserver = param.thisObject;
+                        try {
+                            Object weak = XposedHelpers.getObjectField(param.thisObject, "mOutter");
+                            if (weak instanceof java.lang.ref.WeakReference) {
+                                Object out = ((java.lang.ref.WeakReference<?>) weak).get();
+                                if (out != null) {
+                                    sPolicyImpl = out;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
                         Context ctx = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
                         if (ctx != null) {
+                            reloadAutoConfig(ctx.getContentResolver());
                             ensureDdicController(ctx);
                         }
                     } catch (Throwable ignored) {
@@ -1716,7 +1861,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.3)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.4)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
