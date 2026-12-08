@@ -11,10 +11,21 @@ BT="$SDK/build-tools/37.0.0"
 ANDROID_JAR="$SDK/platforms/android-35/android.jar"
 OUT="$DIR/build"
 KEYSTORE="/Users/tsifrokayf/Desktop/OnePlus16/HzFixer/hzfix.jks"
-FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.7.apk"
+FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.8.apk"
+NDK_CLANG="$(ls -d "$SDK"/ndk/*/toolchains/llvm/prebuilt/darwin-*/bin/aarch64-linux-android30-clang 2>/dev/null | tail -n 1 || true)"
 
 rm -rf "$OUT"
-mkdir -p "$OUT/res_flat" "$OUT/gen" "$OUT/stub_classes" "$OUT/classes" "$OUT/dex"
+mkdir -p "$OUT/res_flat" "$OUT/gen" "$OUT/stub_classes" "$OUT/classes" "$OUT/dex" "$OUT/native/lib/arm64-v8a"
+
+# 0. Build (or copy prebuilt) arm64 SurfaceFlinger VSyncPredictor RAM patcher helper
+if [ -n "$NDK_CLANG" ] && [ -x "$NDK_CLANG" ] && [ -f "$DIR/native/sf_vsync_patch.c" ]; then
+  "$NDK_CLANG" -O2 -Wall -Wextra -fPIE -pie -s \
+    "$DIR/native/sf_vsync_patch.c" \
+    -o "$OUT/native/lib/arm64-v8a/libop16sfpatch.so"
+  cp -f "$OUT/native/lib/arm64-v8a/libop16sfpatch.so" "$DIR/native/sf_vsync_patch"
+elif [ -f "$DIR/native/sf_vsync_patch" ]; then
+  cp -f "$DIR/native/sf_vsync_patch" "$OUT/native/lib/arm64-v8a/libop16sfpatch.so"
+fi
 
 # 1. Compile Xposed API stubs (compileOnly - NOT packaged into DEX)
 javac --release 11 -d "$OUT/stub_classes" \
@@ -45,8 +56,11 @@ javac --release 11 \
   --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
-# 5. Add classes.dex to APK
+# 5. Add classes.dex and arm64 native helper (stored uncompressed for zipalign -p 4) to APK
 (cd "$OUT/dex" && zip -qj "$OUT/unsigned_unaligned.apk" classes.dex)
+if [ -f "$OUT/native/lib/arm64-v8a/libop16sfpatch.so" ]; then
+  (cd "$OUT/native" && zip -q0 "$OUT/unsigned_unaligned.apk" lib/arm64-v8a/libop16sfpatch.so)
+fi
 
 # 6. Align and sign
 "$BT/zipalign" -f -p 4 "$OUT/unsigned_unaligned.apk" "$OUT/unsigned.apk"

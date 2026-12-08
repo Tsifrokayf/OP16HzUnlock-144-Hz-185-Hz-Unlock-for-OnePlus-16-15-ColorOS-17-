@@ -335,6 +335,9 @@ public class RefreshRateTileService extends TileService {
                 Settings.Secure.putInt(cr, "choice_mode_rate", hz);
             }
             Settings.Secure.putInt(cr, "oplus_customize_screen_refresh_rate", mode);
+            if (hz == 200) {
+                SfVsyncPatcher.ensureAppliedAsync(ctx);
+            }
             return true;
         } catch (Throwable ignored) {
         }
@@ -345,7 +348,11 @@ public class RefreshRateTileService extends TileService {
                 + " && settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode)
             : ("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
-        return GitHubUpdater.runSu(cmd).startsWith("OK:");
+        boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
+        if (ok && hz == 200) {
+            SfVsyncPatcher.ensureAppliedAsync(ctx);
+        }
+        return ok;
     }
 
     public static void showSingleToast(Context ctx, String msg, int duration) {

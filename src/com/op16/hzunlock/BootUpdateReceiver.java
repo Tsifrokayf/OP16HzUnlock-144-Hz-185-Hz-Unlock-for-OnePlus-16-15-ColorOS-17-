@@ -15,6 +15,7 @@ public class BootUpdateReceiver extends BroadcastReceiver {
             || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             GitHubUpdater.schedulePeriodicCheck(context);
             GitHubUpdater.scheduleBootOneShotCheck(context);
+            SfVsyncPatcher.ensureAppliedAsync(context);
         }
     }
 }

@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.7",
-  "versionCode": 16,
-  "updated_at": "2026-12-08",
-  "file": "OP16HzUnlock-2.7.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.7/OP16HzUnlock-2.7.apk",
-  "changelog": "Добавлена плитка быстрого переключения частоты «Частота Гц» в верхней шторке (Quick Settings): динамическая иконка с текущей частотой (200 / 185 / 165 / 144 / 120 / AUTO), смена частоты прямо в плитке по короткому нажатию (с настраиваемым набором частот в цикле), всплывающее окно выбора любой частоты по долгому удержанию и кнопка добавления плитки прямо из приложения."
+  "version": "2.8",
+  "versionCode": 17,
+  "updated_at": "2026-12-09",
+  "file": "OP16HzUnlock-2.8.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.8/OP16HzUnlock-2.8.apk",
+  "changelog": "Фикс плавности 200 Гц на OnePlus 16 (AA688): встроен системлесс RAM-патчер SurfaceFlinger VSyncPredictor (без прошивки разделов и перезагрузки, автозапуск через KSU service.d). Полностью убирает микроподёргивания при медленном скролле и 7-кадровую пилу 5.01 ↔ 5.39 мс — теперь ровные 199.7 Гц (5.01 мс ±0.00 мс, 0 пропусков, 0 сбросов VSyncPredictor) и мгновенное самосхождение при переходах 200 ↔ 185 Гц и после пробуждения экрана. Добавлен тумблер в интерфейсе и предупреждение в диагностике, если в LSPosed/Vector не отмечена «Система Android»."
 }

@@ -79,6 +79,10 @@ public class SettingsActivity extends Activity {
     private final List<Button> mQsCycleButtons = new ArrayList<>();
     private final List<Integer> mQsCycleValues = new ArrayList<>();
     private TextView mTvQuickRateState;
+    private Switch mSwSfVsyncFix;
+    private TextView mTvSfVsyncStatus;
+    private boolean mUpdatingSfFixUi = false;
+    private boolean mSfFixBusy = false;
     private int mQuickRateHz = 0;
     private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
     private Set<Integer> mQsCycleSet = new HashSet<>();
@@ -139,6 +143,9 @@ public class SettingsActivity extends Activity {
         super.onResume();
         syncAllPolicyUiFromSettings();
         refreshDeviceInfo();
+        if (mHas200HzUi) {
+            refreshSfVsyncStatus(true);
+        }
     }
 
     private int dp(int v) {
@@ -589,6 +596,71 @@ public class SettingsActivity extends Activity {
         mTvQuickRateState.setLayoutParams(slp);
         card.addView(mTvQuickRateState);
 
+        if (has200) {
+            LinearLayout fixBox = new LinearLayout(this);
+            fixBox.setOrientation(LinearLayout.VERTICAL);
+            fixBox.setBackground(roundedBox(0xFF0E1420, BORDER_CARD, 10));
+            fixBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            flp.topMargin = dp(10);
+            fixBox.setLayoutParams(flp);
+
+            LinearLayout fixRow = new LinearLayout(this);
+            fixRow.setOrientation(LinearLayout.HORIZONTAL);
+            fixRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView fixTitle = new TextView(this);
+            fixTitle.setText("✨ Фикс плавности 200 Гц (RAM)");
+            fixTitle.setTextColor(TEXT_MAIN);
+            fixTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            fixTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            fixTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            mSwSfVsyncFix = new Switch(this);
+            mUpdatingSfFixUi = true;
+            mSwSfVsyncFix.setChecked(SfVsyncPatcher.isEnabled(this));
+            mUpdatingSfFixUi = false;
+            mSwSfVsyncFix.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    if (mUpdatingSfFixUi) {
+                        return;
+                    }
+                    toggleSfVsyncFix(isChecked);
+                }
+            });
+
+            fixRow.addView(fixTitle);
+            fixRow.addView(mSwSfVsyncFix);
+            fixBox.addView(fixRow);
+
+            mTvSfVsyncStatus = new TextView(this);
+            mTvSfVsyncStatus.setText("Проверяю SurfaceFlinger VSyncPredictor...");
+            mTvSfVsyncStatus.setTextColor(TEXT_MUTED);
+            mTvSfVsyncStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            stLp.topMargin = dp(4);
+            mTvSfVsyncStatus.setLayoutParams(stLp);
+            fixBox.addView(mTvSfVsyncStatus);
+
+            TextView fixDesc = new TextView(this);
+            fixDesc.setText("Убирает микроподёргивания на медленном скролле и пилу 5.01 ↔ 5.39 мс. Работает в RAM без прошивки и перезагрузки (автозапуск KSU service.d).");
+            fixDesc.setTextColor(TEXT_MUTED);
+            fixDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            dlp.topMargin = dp(4);
+            fixDesc.setLayoutParams(dlp);
+            fixBox.addView(fixDesc);
+
+            card.addView(fixBox);
+        }
+
         // Quick Settings Tile section (status bar shade shortcut)
         card.addView(makeSectionLabel("Плитка «Частота Гц» в шторке (тап — смена, удержание — окно выбора):", 10));
         int[] qsVals = new int[]{RefreshRateTileService.TAP_MODE_CYCLE, RefreshRateTileService.TAP_MODE_PICKER};
@@ -743,6 +815,9 @@ public class SettingsActivity extends Activity {
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
                             refreshDeviceInfo();
+                            if (mHas200HzUi && hz == 200) {
+                                refreshSfVsyncStatus(true);
+                            }
                         } else {
                             syncAllPolicyUiFromSettings();
                             Toast.makeText(SettingsActivity.this, "Нужен Root (su) для смены частоты экрана", Toast.LENGTH_LONG).show();
@@ -751,6 +826,133 @@ public class SettingsActivity extends Activity {
                 });
             }
         }, "OP16HzQuickRate").start();
+    }
+
+    private void renderSfVsyncResult(SfVsyncPatcher.Result res) {
+        if (mTvSfVsyncStatus == null || res == null) {
+            return;
+        }
+        switch (res.state) {
+            case PATCHED:
+                mTvSfVsyncStatus.setTextColor(0xFF86EFAC);
+                mTvSfVsyncStatus.setText(
+                    res.bootServiceInstalled
+                        ? "✓ АКТИВЕН в RAM (±0.00 мс · автозапуск KSU service.d ✓)"
+                        : "✓ АКТИВЕН в RAM (±0.00 мс · без автозапуска)"
+                );
+                break;
+            case PARTIAL:
+                mTvSfVsyncStatus.setTextColor(0xFFFDE047);
+                mTvSfVsyncStatus.setText("Частично применён — включите тумблер для обновления патча");
+                break;
+            case STOCK:
+                mTvSfVsyncStatus.setTextColor(TEXT_MUTED);
+                mTvSfVsyncStatus.setText("Выключен (сток SurfaceFlinger VSyncPredictor)");
+                break;
+            case UNSUPPORTED:
+                mTvSfVsyncStatus.setTextColor(0xFFFCA5A5);
+                mTvSfVsyncStatus.setText("Сборка SurfaceFlinger не распознана (безопасно пропущено)");
+                break;
+            case NO_ROOT:
+                mTvSfVsyncStatus.setTextColor(0xFFFCA5A5);
+                mTvSfVsyncStatus.setText("Нужен Root (su) для RAM-патча SurfaceFlinger");
+                break;
+            default:
+                mTvSfVsyncStatus.setTextColor(0xFFFCA5A5);
+                mTvSfVsyncStatus.setText("Ошибка проверки патча: " + res.raw);
+                break;
+        }
+    }
+
+    private void refreshSfVsyncStatus(final boolean autoApplyIfNeeded) {
+        if (!mHas200HzUi || mSfFixBusy) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                SfVsyncPatcher.Result res = SfVsyncPatcher.queryStatus(SettingsActivity.this);
+                boolean wantAuto = autoApplyIfNeeded
+                    && SfVsyncPatcher.isEnabled(SettingsActivity.this)
+                    && (mQuickRateHz == 200 || mAutoTargetHz == 200 || mPowerSaveHz == 200);
+                if (wantAuto && (res.state == SfVsyncPatcher.State.STOCK
+                    || res.state == SfVsyncPatcher.State.PARTIAL
+                    || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled))) {
+                    res = SfVsyncPatcher.applyPatch(SettingsActivity.this, true);
+                }
+                final SfVsyncPatcher.Result finalRes = res;
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        renderSfVsyncResult(finalRes);
+                        if (mSwSfVsyncFix != null) {
+                            mUpdatingSfFixUi = true;
+                            mSwSfVsyncFix.setChecked(SfVsyncPatcher.isEnabled(SettingsActivity.this));
+                            mUpdatingSfFixUi = false;
+                        }
+                    }
+                });
+            }
+        }, "OP16SfStatus").start();
+    }
+
+    private void toggleSfVsyncFix(final boolean enable) {
+        if (mSfFixBusy) {
+            return;
+        }
+        mSfFixBusy = true;
+        if (mSwSfVsyncFix != null) {
+            mSwSfVsyncFix.setEnabled(false);
+        }
+        if (mTvSfVsyncStatus != null) {
+            mTvSfVsyncStatus.setTextColor(0xFF93C5FD);
+            mTvSfVsyncStatus.setText(enable ? "Применяю RAM-патч SurfaceFlinger..." : "Возвращаю стоковый SurfaceFlinger...");
+        }
+        SfVsyncPatcher.setEnabled(this, enable);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final SfVsyncPatcher.Result res = enable
+                    ? SfVsyncPatcher.applyPatch(SettingsActivity.this, true)
+                    : SfVsyncPatcher.revertPatch(SettingsActivity.this, true);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        mSfFixBusy = false;
+                        if (mSwSfVsyncFix != null) {
+                            mSwSfVsyncFix.setEnabled(true);
+                        }
+                        renderSfVsyncResult(res);
+                        if (enable && res.state == SfVsyncPatcher.State.PATCHED) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ Фикс плавности 200 Гц применён в RAM (без перезагрузки)!",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                        } else if (!enable && res.state == SfVsyncPatcher.State.STOCK) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ SurfaceFlinger возвращён к стоку",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                        } else if (enable && res.state != SfVsyncPatcher.State.PATCHED) {
+                            SfVsyncPatcher.setEnabled(SettingsActivity.this, false);
+                            if (mSwSfVsyncFix != null) {
+                                mUpdatingSfFixUi = true;
+                                mSwSfVsyncFix.setChecked(false);
+                                mUpdatingSfFixUi = false;
+                            }
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Не удалось применить RAM-патч (нужен Root / совместимая сборка)",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                        refreshDeviceInfo();
+                    }
+                });
+            }
+        }, "OP16SfToggle").start();
     }
 
     private LinearLayout buildThermalCard() {
@@ -1404,6 +1606,9 @@ public class SettingsActivity extends Activity {
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
             ));
+            if (mode >= 4 && minR >= 0.0f && minR < 100.0f && !curLowPower) {
+                sb.append("⚠️ Хук «Система Android» (android) не активен — отметьте её в LSPosed/Vector и сделайте ребут!\n");
+            }
             sb.append("Автовыбор: ").append(
                 autoHz <= 0
                     ? "штатно (90/120 Гц)\n"
@@ -1459,6 +1664,19 @@ public class SettingsActivity extends Activity {
                 sb.append("\nDDIC 200 Гц OC: ").append(
                     oc200Active ? "АКТИВЕН (199.7 Гц · reg 00 dd)" : "выкл (штатная сетка · reg 00 ee)"
                 );
+                SfVsyncPatcher.Result sfRes = SfVsyncPatcher.queryStatus(this);
+                sb.append("\nVSyncPredictor 200 Гц: ");
+                if (sfRes.state == SfVsyncPatcher.State.PATCHED) {
+                    sb.append(sfRes.bootServiceInstalled ? "АКТИВЕН (RAM · KSU service.d ✓)" : "АКТИВЕН (RAM)");
+                } else if (sfRes.state == SfVsyncPatcher.State.STOCK) {
+                    sb.append("выкл (сток)");
+                } else if (sfRes.state == SfVsyncPatcher.State.PARTIAL) {
+                    sb.append("частично (обновите в модуле)");
+                } else if (sfRes.state == SfVsyncPatcher.State.UNSUPPORTED) {
+                    sb.append("неподдерживаемая сборка");
+                } else {
+                    sb.append(sfRes.state.name());
+                }
             }
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");
@@ -1489,6 +1707,7 @@ public class SettingsActivity extends Activity {
                         + "dumpsys display 2>/dev/null | grep -E 'mActiveModeId|PRIORITY_USER_SETTING|PRIORITY_APP_REQUEST_BASE' | head -n 12; "
                         + "echo '[SurfaceFlinger]'; "
                         + "dumpsys SurfaceFlinger 2>/dev/null | grep -E 'activeMode=|renderRate=' | head -n 4; "
+                        + "dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -E 'hwVsyncState=|mDisplayModePtr=|For ideal period' | head -n 10; "
                         + "echo '[DT ADFR Timings]'; "
                         + "for t in /sys/firmware/devicetree/base/soc/qcom,mdss_mdp*/*panel*/qcom,mdss-dsi-display-timings/timing* /proc/device-tree/soc/qcom,mdss_mdp*/*panel*/qcom,mdss-dsi-display-timings/timing*; do "
                         + "  [ -d \"$t\" ] || continue; "
