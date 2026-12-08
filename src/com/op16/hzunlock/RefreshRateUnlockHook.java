@@ -107,6 +107,129 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile int sLastRawHighTempStatus = 0;
     private static volatile int sLastRawHighTempRateArg = 0;
     private static volatile String sLastThermalLogKey = "";
+    private static final ThreadLocal<Boolean> sApplyingChoiceHz = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
+        }
+    };
+
+    private static int getSecureIntUser0(ContentResolver cr, String key, int defVal) {
+        if (cr == null) {
+            return defVal;
+        }
+        try {
+            Object res = XposedHelpers.callStaticMethod(
+                Settings.Secure.class, "getIntForUser",
+                cr, key, Integer.valueOf(defVal), Integer.valueOf(0)
+            );
+            if (res instanceof Integer) {
+                return ((Integer) res).intValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        return Settings.Secure.getInt(cr, key, defVal);
+    }
+
+    private static void putSecureIntUser0(ContentResolver cr, String key, int value) {
+        if (cr == null) {
+            return;
+        }
+        try {
+            XposedHelpers.callStaticMethod(
+                Settings.Secure.class, "putIntForUser",
+                cr, key, Integer.valueOf(value), Integer.valueOf(0)
+            );
+            return;
+        } catch (Throwable ignored) {
+        }
+        Settings.Secure.putInt(cr, key, value);
+    }
+
+    private static Context resolveFragmentContext(Object fragObj, Object prefObj) {
+        if (prefObj != null) {
+            try {
+                Object c = XposedHelpers.callMethod(prefObj, "getContext");
+                if (c instanceof Context) {
+                    return (Context) c;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (fragObj != null) {
+            try {
+                Object c = XposedHelpers.getObjectField(fragObj, "mContext");
+                if (c instanceof Context) {
+                    return (Context) c;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object c = XposedHelpers.callMethod(fragObj, "getContext");
+                if (c instanceof Context) {
+                    return (Context) c;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Object c = XposedHelpers.callMethod(fragObj, "getActivity");
+                if (c instanceof Context) {
+                    return (Context) c;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return resolveAnyContext(null);
+    }
+
+    private static int applySelectedHighHz(
+        Context ctx,
+        Class<?> settingsUtilsCls,
+        Object fragObj,
+        Object prefObj,
+        int hz
+    ) {
+        int modeIdx = resolveSettingsRateIndex(settingsUtilsCls, hz);
+        boolean isSoft200 = (hz == 200 && isAA688Panel() && !isHardwareDrmRate(ctx, 200));
+        float drmHz = isSoft200 ? 185.0f : (float) hz;
+        if (ctx != null) {
+            ContentResolver cr = ctx.getContentResolver();
+            sApplyingChoiceHz.set(Boolean.TRUE);
+            try {
+                putSecureIntUser0(cr, KEY_CHOICE_RATE, hz);
+                putSecureIntUser0(cr, KEY_REFRESH_MODE, modeIdx);
+                try {
+                    if (drmHz > 0.0f) {
+                        Settings.System.putFloat(cr, "peak_refresh_rate", drmHz);
+                        // Keep stock 0.0f min_refresh_rate for 120 Hz (full LTPO 1-120 Hz + video drop),
+                        // and lock min_refresh_rate=drmHz for unlocked 144/165/185/200 Hz modes.
+                        Settings.System.putFloat(cr, "min_refresh_rate", isUnlockedHighMode(modeIdx) ? drmHz : 0.0f);
+                    }
+                } catch (Throwable ignored) {
+                }
+            } finally {
+                sApplyingChoiceHz.set(Boolean.FALSE);
+            }
+        }
+        if (prefObj != null) {
+            try {
+                XposedHelpers.callMethod(prefObj, "setAssignment", hz + hzUnitSuffix());
+            } catch (Throwable ignored) {
+            }
+            try {
+                XposedHelpers.callMethod(prefObj, "setValue", String.valueOf(hz));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (fragObj != null) {
+            try {
+                XposedHelpers.callMethod(fragObj, "refreshOtherPref", Integer.valueOf(modeIdx));
+            } catch (Throwable ignored) {
+            }
+        }
+        XposedBridge.log(TAG + "Applied high Hz=" + hz + " -> mode=" + modeIdx + " drmHz=" + drmHz);
+        return modeIdx;
+    }
 
     private static Context resolveAnyContext(Context ctx) {
         if (ctx != null) {
@@ -956,7 +1079,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.2)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.3)...");
 
         try {
             sRrUtilsClass = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateUtils", cl);
@@ -1194,13 +1317,65 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Hook getMaxRateIdInLimit144 failed: " + t);
         }
 
-        // 6. OplusRefreshRatePolicyImpl$SettingsObserver.updatePeakRefreshRate()
-        // Keep peak_refresh_rate and min_refresh_rate synced to DRM Hz (120/144/165/185; 200Hz OC uses DRM 185Hz)
+        // 6 & 7 & 8. OplusRefreshRatePolicyImpl$SettingsObserver hooks (hookAllMethods for ColorOS 16/17 + OxygenOS 17 compatibility)
+        // - onRefreshRateSettingChange: keep mCurrentPickMode + mCurrentDefaultRateId synced with raw mode, reset mOverridePeakRefreshRate when stepping down
+        // - updatePeakRefreshRate: sync peak_refresh_rate to DRM Hz; lock min_refresh_rate=targetHz for unlocked >=144 Hz, 0.0f for stock 120 Hz (full LTPO 1-120 Hz)
+        // - resetMinRefreshRate: preserve min_refresh_rate for unlocked >=144 Hz, let 120/60/Auto stay 0.0f
         try {
-            XposedHelpers.findAndHookMethod(
-                "com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl,
-                "updatePeakRefreshRate",
-                new XC_MethodHook() {
+            Class<?> observerCls = XposedHelpers.findClass(
+                "com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl
+            );
+
+            // 6a. onRefreshRateSettingChange(...) -> prevent stale mOverridePeakRefreshRate & keep mCurrentDefaultRateId synced
+            try {
+                XposedBridge.hookAllMethods(observerCls, "onRefreshRateSettingChange", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            Context ctx = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
+                            if (ctx == null) {
+                                return;
+                            }
+                            ContentResolver cr = ctx.getContentResolver();
+                            int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
+                            int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
+                            if (isUnlockedHighMode(rawMode)) {
+                                if (pickMode != rawMode) {
+                                    XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", rawMode);
+                                    pickMode = rawMode;
+                                }
+                                try {
+                                    XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", rawMode);
+                                } catch (Throwable ignored) {
+                                }
+                            } else {
+                                // Stepping down to 120 Hz (mode 3), 60 Hz (mode 2), or Auto (mode 0):
+                                // clear mOverridePeakRefreshRate so stock Math.max(mOverridePeakRefreshRate, currentPeakFps)
+                                // can never stay latched at 165/185 Hz!
+                                try {
+                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            sSettingMode = pickMode;
+                            int defRateId = pickMode;
+                            try {
+                                defRateId = XposedHelpers.getIntField(param.thisObject, "mCurrentDefaultRateId");
+                            } catch (Throwable ignored) {
+                            }
+                            XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " pick=" + pickMode + " defId=" + defRateId);
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "onRefreshRateSettingChange error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook onRefreshRateSettingChange failed: " + t);
+            }
+
+            // 6b. updatePeakRefreshRate(...)
+            try {
+                XposedBridge.hookAllMethods(observerCls, "updatePeakRefreshRate", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         try {
@@ -1211,9 +1386,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             ContentResolver cr = ctx.getContentResolver();
-                            int rawMode = Settings.Secure.getInt(cr, KEY_REFRESH_MODE, pickMode);
+                            int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
                             if (pickMode == 3 && isUnlockedHighMode(rawMode)) {
                                 XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", rawMode);
+                                try {
+                                    XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", rawMode);
+                                } catch (Throwable ignored) {
+                                }
                                 pickMode = rawMode;
                                 XposedBridge.log(TAG + "Restored clamped mCurrentPickMode 3 -> " + rawMode);
                             }
@@ -1221,36 +1400,47 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             ensureDdicController(ctx);
                             notifyDdicSettingsChanged("updatePeakRefreshRate");
 
-                            if (isHighRefreshMode(pickMode)) {
+                            if (isUnlockedHighMode(pickMode)) {
                                 float targetHz = rateIndexToHz(pickMode);
                                 if (targetHz > 0.0f) {
-                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", targetHz);
+                                    try {
+                                        XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", targetHz);
+                                    } catch (Throwable ignored) {
+                                    }
                                     Settings.System.putFloat(cr, "peak_refresh_rate", targetHz);
                                     Settings.System.putFloat(cr, "min_refresh_rate", targetHz);
                                     param.setResult(null);
                                 }
-                                if (isUnlockedHighMode(pickMode) && (sHighTempCapHz > 0.0f || sLastRawHighTempStatus > 0)) {
+                                if (sHighTempCapHz > 0.0f || sLastRawHighTempStatus > 0) {
                                     reevaluateHighTempVote("mode_switch_" + pickMode);
                                 }
-                            } else if (pickMode == 2) {
-                                XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
+                            } else if (pickMode == 3) {
+                                // Explicit 120 Hz: keep peak=120.0f and min=0.0f for full stock LTPO 1-120 Hz + video drop
+                                try {
+                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 120.0f);
+                                } catch (Throwable ignored) {
+                                }
+                                Settings.System.putFloat(cr, "peak_refresh_rate", 120.0f);
+                                Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
+                                param.setResult(null);
+                            } else if (pickMode == 0 || pickMode == 2) {
+                                try {
+                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "updatePeakRefreshRate error: " + t);
                         }
                     }
-                }
-            );
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook updatePeakRefreshRate failed: " + t);
-        }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook updatePeakRefreshRate failed: " + t);
+            }
 
-        // 7. OplusRefreshRatePolicyImpl$SettingsObserver.resetMinRefreshRate()
-        try {
-            XposedHelpers.findAndHookMethod(
-                "com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl,
-                "resetMinRefreshRate",
-                new XC_MethodHook() {
+            // 7. resetMinRefreshRate(...)
+            try {
+                XposedBridge.hookAllMethods(observerCls, "resetMinRefreshRate", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         try {
@@ -1259,7 +1449,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 ensureDdicController(ctx);
                             }
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
-                            if (!isHighRefreshMode(pickMode)) {
+                            if (!isUnlockedHighMode(pickMode)) {
                                 return;
                             }
                             float targetHz = rateIndexToHz(pickMode);
@@ -1275,17 +1465,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             XposedBridge.log(TAG + "resetMinRefreshRate error: " + t);
                         }
                     }
-                }
-            );
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook resetMinRefreshRate failed: " + t);
-        }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook resetMinRefreshRate failed: " + t);
+            }
 
-        // 8. OplusRefreshRatePolicyImpl$SettingsObserver constructors -> eager DDIC controller init on boot
-        try {
-            Class<?> observerCls = XposedHelpers.findClass(
-                "com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl
-            );
+            // 8. SettingsObserver constructors -> eager DDIC controller init on boot
             XposedBridge.hookAllConstructors(observerCls, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
@@ -1299,7 +1484,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 }
             });
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook SettingsObserver constructor failed: " + t);
+            XposedBridge.log(TAG + "Hook SettingsObserver class failed: " + t);
         }
 
         // 9. OPlusExternalRefreshRateManager (TouchIdle) -> pause 60 Hz idle drop while 200 Hz OC is active
@@ -1531,7 +1716,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.2)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.3)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
@@ -1541,250 +1726,345 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         }
         final Class<?> settingsUtilsCls = tmpUtilsCls;
+        Class<?> tmpFragCls = null;
+        try {
+            tmpFragCls = XposedHelpers.findClass(fragName, cl);
+        } catch (Throwable ignored) {
+        }
+        final Class<?> fragCls = tmpFragCls;
 
         // 1. Report real max hardware Hz (165 on OP15, 185 on OP16) as extreme refresh level rate
-        try {
-            XposedHelpers.findAndHookMethod(utilsName, cl, "getExtremeRefreshLevelRate", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    int maxHz = getMaxDrmHz(null);
-                    if (maxHz >= 120) {
-                        param.setResult(maxHz);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook getExtremeRefreshLevelRate failed: " + t);
-        }
-
-        // 2. Map 144/165/185 Hz, custom DTBO OC rates (195+ Hz) and OP16 200 Hz OC in ScreenRefreshUtils.hzToRateIndex
-        try {
-            XposedHelpers.findAndHookMethod(utilsName, cl, "hzToRateIndex", int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    int hz = (Integer) param.args[0];
-                    if (hz == 200 && isAA688Panel() && !isHardwareDrmRate(null, 200)) {
-                        param.setResult(Integer.valueOf(8));
-                    } else if (hz == 185) {
-                        param.setResult(Integer.valueOf(8));
-                    } else if (hz == 165) {
-                        param.setResult(Integer.valueOf(7));
-                    } else if (hz == 144) {
-                        param.setResult(Integer.valueOf(4));
-                    } else {
-                        int customId = findCustomDtboRateId(hz);
-                        if (customId > 0) {
-                            param.setResult(Integer.valueOf(customId));
+        if (settingsUtilsCls != null) {
+            try {
+                XposedBridge.hookAllMethods(settingsUtilsCls, "getExtremeRefreshLevelRate", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        int maxHz = getMaxDrmHz(null);
+                        if (maxHz >= 120) {
+                            param.setResult(maxHz);
                         }
                     }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook hzToRateIndex failed: " + t);
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook getExtremeRefreshLevelRate failed: " + t);
+            }
+
+            // 2. Map 144/165/185 Hz, custom DTBO OC rates (195+ Hz) and OP16 200 Hz OC in ScreenRefreshUtils.hzToRateIndex
+            try {
+                XposedHelpers.findAndHookMethod(settingsUtilsCls, "hzToRateIndex", int.class, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        int hz = (Integer) param.args[0];
+                        if (hz == 200 && isAA688Panel() && !isHardwareDrmRate(null, 200)) {
+                            param.setResult(Integer.valueOf(8));
+                        } else if (hz == 185) {
+                            param.setResult(Integer.valueOf(8));
+                        } else if (hz == 165) {
+                            param.setResult(Integer.valueOf(7));
+                        } else if (hz == 144) {
+                            param.setResult(Integer.valueOf(4));
+                        } else {
+                            int customId = findCustomDtboRateId(hz);
+                            if (customId > 0) {
+                                param.setResult(Integer.valueOf(customId));
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook hzToRateIndex failed: " + t);
+            }
+
+            // 2b. choiceModeRateToWmsMode(int hz) -> stock maps any >120 to 8; map accurately to exact rateId (3/4/7/8/9+)
+            try {
+                XposedBridge.hookAllMethods(settingsUtilsCls, "choiceModeRateToWmsMode", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
+                            int hz = ((Integer) param.args[0]).intValue();
+                            if (hz >= 115) {
+                                param.setResult(Integer.valueOf(resolveSettingsRateIndex(settingsUtilsCls, hz)));
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            // 3. Preserve selected high refresh rate when tapping High refresh rate radio button,
+            //    WITHOUT ever clobbering an explicit 120/144/165 dropdown selection!
+            try {
+                XposedBridge.hookAllMethods(settingsUtilsCls, "normalizeHighRefreshGear", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (Boolean.TRUE.equals(sApplyingChoiceHz.get())) {
+                                if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
+                                    param.setResult(param.args[1]);
+                                }
+                                return;
+                            }
+                            if (param.args == null || param.args.length < 2
+                                || !(param.args[0] instanceof Context)
+                                || !(param.args[1] instanceof Integer)) {
+                                return;
+                            }
+                            Context ctx = (Context) param.args[0];
+                            int mode = ((Integer) param.args[1]).intValue();
+                            if (mode >= 3) {
+                                int maxHz = getMaxDrmHz(ctx);
+                                int maxModeIdx = resolveSettingsRateIndex(settingsUtilsCls, maxHz);
+                                // Preserve explicit 144 Hz (mode=4) unless 144 Hz is the device's max radio target
+                                if (mode == 4 && maxModeIdx != 4) {
+                                    param.setResult(Integer.valueOf(4));
+                                    return;
+                                }
+                                int choice = getSecureIntUser0(ctx.getContentResolver(), KEY_CHOICE_RATE, maxHz);
+                                if (!isValidHighChoice(ctx, choice)) {
+                                    choice = maxHz;
+                                }
+                                param.setResult(Integer.valueOf(resolveSettingsRateIndex(settingsUtilsCls, choice)));
+                            }
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "normalizeHighRefreshGear error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook normalizeHighRefreshGear failed: " + t);
+            }
+
+            // 4. setChoiceModeRate(Context, int hz) -> write choice_mode_rate FIRST, then oplus_customize_screen_refresh_rate,
+            //    and sync peak/min_refresh_rate cleanly (user 0)
+            try {
+                XposedBridge.hookAllMethods(settingsUtilsCls, "setChoiceModeRate", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length < 2
+                                || !(param.args[0] instanceof Context)
+                                || !(param.args[1] instanceof Integer)) {
+                                return;
+                            }
+                            Context ctx = (Context) param.args[0];
+                            int hz = ((Integer) param.args[1]).intValue();
+                            int modeIdx = applySelectedHighHz(ctx, settingsUtilsCls, null, null, hz);
+                            param.setResult(Integer.valueOf(modeIdx));
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "setChoiceModeRate error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook setChoiceModeRate failed: " + t);
+            }
+
+            // 5. setRateMode(Context, int) -> sync min/peak_refresh_rate & support ColorOS 16 without sub-dropdown
+            try {
+                XposedBridge.hookAllMethods(settingsUtilsCls, "setRateMode", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (Boolean.TRUE.equals(sApplyingChoiceHz.get())) {
+                                return;
+                            }
+                            if (param.args == null || param.args.length < 2
+                                || !(param.args[0] instanceof Context)
+                                || !(param.args[1] instanceof Integer)) {
+                                return;
+                            }
+                            Context ctx = (Context) param.args[0];
+                            int reqMode = ((Integer) param.args[1]).intValue();
+                            // On ColorOS 16 builds without sub-dropdown, selecting High (mode 3) unlocks max/chosen >120 Hz.
+                            // On ColorOS 17 / OxygenOS 17 WITH sub-dropdown, do NOT override explicit mode 3 (120 Hz) back to 165 Hz!
+                            if (!sHasSubDropdown && reqMode == 3) {
+                                int maxHz = getMaxDrmHz(ctx);
+                                if (maxHz > 120) {
+                                    int choice = getSecureIntUser0(ctx.getContentResolver(), KEY_CHOICE_RATE, maxHz);
+                                    if (!isValidHighChoice(ctx, choice)) {
+                                        choice = maxHz;
+                                    }
+                                    if (choice > 120) {
+                                        param.args[1] = Integer.valueOf(resolveSettingsRateIndex(settingsUtilsCls, choice));
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof Context)) {
+                                return;
+                            }
+                            Object res = param.getResult();
+                            if (!(res instanceof Integer)) {
+                                return;
+                            }
+                            Context ctx = (Context) param.args[0];
+                            int appliedMode = ((Integer) res).intValue();
+                            ContentResolver cr = ctx.getContentResolver();
+                            float maxHz = (float) getMaxDrmHz(ctx);
+                            if (appliedMode == 0) {
+                                Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
+                                Settings.System.putFloat(cr, "peak_refresh_rate", maxHz);
+                            } else if (appliedMode == 2) {
+                                Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
+                                Settings.System.putFloat(cr, "peak_refresh_rate", 60.0f);
+                            } else if (appliedMode == 3) {
+                                Settings.System.putFloat(cr, "peak_refresh_rate", 120.0f);
+                                Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
+                            } else {
+                                float hz = rateIndexToHz(appliedMode);
+                                if (hz > 0.0f) {
+                                    Settings.System.putFloat(cr, "peak_refresh_rate", hz);
+                                    Settings.System.putFloat(cr, "min_refresh_rate", hz);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook setRateMode failed: " + t);
+            }
         }
 
-        // 3. Preserve selected high refresh rate when tapping High refresh rate (dynamic per device)
-        try {
-            XposedHelpers.findAndHookMethod(utilsName, cl, "normalizeHighRefreshGear", Context.class, int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Context ctx = (Context) param.args[0];
-                        int mode = (Integer) param.args[1];
-                        if (mode >= 3 && ctx != null) {
+        if (fragCls != null) {
+            // 6. setupRefreshRateSettingEntries(...) -> dynamically populate hardware-supported high rates
+            //    (120/144/165 on OP15; 120/144/165/185/200 on OP16 AA688) and apply directly without fragile reflection
+            try {
+                XposedBridge.hookAllMethods(fragCls, "setupRefreshRateSettingEntries", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(final MethodHookParam param) {
+                        try {
+                            sHasSubDropdown = true;
+                            final Object pref = XposedHelpers.getObjectField(param.thisObject, "mRefreshRateSettingPreference");
+                            if (pref == null) {
+                                return;
+                            }
+                            Context ctx = resolveFragmentContext(param.thisObject, pref);
+                            int[] menuRates = getMenuRates(ctx);
+                            String unit = hzUnitSuffix();
+                            String[] entries = new String[menuRates.length];
+                            String[] values = new String[menuRates.length];
+                            for (int i = 0; i < menuRates.length; i++) {
+                                entries[i] = menuRates[i] + unit;
+                                values[i] = String.valueOf(menuRates[i]);
+                            }
+                            XposedHelpers.callMethod(pref, "setEntries", (Object) entries);
+                            XposedHelpers.callMethod(pref, "setEntryValues", (Object) values);
+
+                            Class<?> listenerIface = XposedHelpers.findClass("androidx.preference.Preference$OnPreferenceChangeListener", cl);
+                            Object listener = Proxy.newProxyInstance(
+                                cl,
+                                new Class<?>[]{listenerIface},
+                                new InvocationHandler() {
+                                    @Override
+                                    public Object invoke(Object proxy, Method method, Object[] args) {
+                                        String name = method.getName();
+                                        if ("equals".equals(name)) {
+                                            return Boolean.valueOf(proxy == (args != null && args.length > 0 ? args[0] : null));
+                                        }
+                                        if ("hashCode".equals(name)) {
+                                            return Integer.valueOf(System.identityHashCode(proxy));
+                                        }
+                                        if ("toString".equals(name)) {
+                                            return "OP16HzUnlock$OnPreferenceChangeListener";
+                                        }
+                                        if ("onPreferenceChange".equals(name) && args != null && args.length >= 2) {
+                                            try {
+                                                int hz = Integer.parseInt(String.valueOf(args[1]).trim());
+                                                Context c = resolveFragmentContext(param.thisObject, pref);
+                                                applySelectedHighHz(c, settingsUtilsCls, param.thisObject, pref, hz);
+                                                return Boolean.TRUE;
+                                            } catch (Throwable t) {
+                                                XposedBridge.log(TAG + "onPreferenceChange error: " + t);
+                                                return Boolean.FALSE;
+                                            }
+                                        }
+                                        return null;
+                                    }
+                                }
+                            );
+                            XposedHelpers.callMethod(pref, "setOnPreferenceChangeListener", listener);
+                            param.setResult(null);
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "setupRefreshRateSettingEntries error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook setupRefreshRateSettingEntries skipped/not present (ColorOS 16 fallback active): " + t);
+            }
+
+            // 6b. applyRefreshRateSetting(...) -> if invoked by any ROM confirm dialog / callback, route through applySelectedHighHz
+            try {
+                XposedBridge.hookAllMethods(fragCls, "applyRefreshRateSetting", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
+                                int hz = ((Integer) param.args[0]).intValue();
+                                Object pref = null;
+                                try {
+                                    pref = XposedHelpers.getObjectField(param.thisObject, "mRefreshRateSettingPreference");
+                                } catch (Throwable ignored) {
+                                }
+                                Context c = resolveFragmentContext(param.thisObject, pref);
+                                applySelectedHighHz(c, settingsUtilsCls, param.thisObject, pref, hz);
+                                param.setResult(null);
+                            }
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "applyRefreshRateSetting error: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            // 7. refreshRateSettingSummary(...) -> show exact selected Hz from Settings.Secure (user 0)
+            try {
+                XposedBridge.hookAllMethods(fragCls, "refreshRateSettingSummary", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            sHasSubDropdown = true;
+                            Object pref = XposedHelpers.getObjectField(param.thisObject, "mRefreshRateSettingPreference");
+                            if (pref == null) {
+                                return;
+                            }
+                            Context ctx = resolveFragmentContext(param.thisObject, pref);
                             int maxHz = getMaxDrmHz(ctx);
-                            int choice = Settings.Secure.getInt(ctx.getContentResolver(), KEY_CHOICE_RATE, maxHz);
+                            int choice = (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer)
+                                ? ((Integer) param.args[1]).intValue()
+                                : maxHz;
+                            if (ctx != null) {
+                                int stored = getSecureIntUser0(ctx.getContentResolver(), KEY_CHOICE_RATE, choice);
+                                if (isValidHighChoice(ctx, stored)) {
+                                    choice = stored;
+                                }
+                            }
                             if (!isValidHighChoice(ctx, choice)) {
                                 choice = maxHz;
                             }
-                            param.setResult(resolveSettingsRateIndex(settingsUtilsCls, choice));
-                        }
-                    } catch (Throwable t) {
-                        XposedBridge.log(TAG + "normalizeHighRefreshGear error: " + t);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook normalizeHighRefreshGear failed: " + t);
-        }
-
-        // 4. setChoiceModeRate(Context, int hz) -> write choice_mode_rate, oplus_customize_screen_refresh_rate,
-        // and sync peak/min_refresh_rate to exact DRM Hz (165 on OP15; 185 for 185/200 on OP16)
-        try {
-            XposedHelpers.findAndHookMethod(utilsName, cl, "setChoiceModeRate", Context.class, int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Context ctx = (Context) param.args[0];
-                        int hz = (Integer) param.args[1];
-                        int modeIdx = resolveSettingsRateIndex(settingsUtilsCls, hz);
-                        boolean isSoft200 = (hz == 200 && isAA688Panel() && !isHardwareDrmRate(ctx, 200));
-                        float drmHz = isSoft200 ? 185.0f : (float) hz;
-                        ContentResolver cr = ctx.getContentResolver();
-                        Settings.Secure.putInt(cr, KEY_CHOICE_RATE, hz);
-                        Settings.Secure.putInt(cr, KEY_REFRESH_MODE, modeIdx);
-                        try {
-                            if (drmHz > 0.0f) {
-                                Settings.System.putFloat(cr, "peak_refresh_rate", drmHz);
-                                Settings.System.putFloat(cr, "min_refresh_rate", drmHz);
+                            try {
+                                XposedHelpers.callMethod(param.thisObject, "setupRefreshRateSettingEntries", maxHz);
+                            } catch (Throwable ignored) {
                             }
-                        } catch (Throwable ignored) {
+                            XposedHelpers.callMethod(pref, "setAssignment", choice + hzUnitSuffix());
+                            XposedHelpers.callMethod(pref, "setValue", String.valueOf(choice));
+                            param.setResult(null);
+                        } catch (Throwable t) {
+                            XposedBridge.log(TAG + "refreshRateSettingSummary error: " + t);
                         }
-                        param.setResult(modeIdx);
-                    } catch (Throwable t) {
-                        XposedBridge.log(TAG + "setChoiceModeRate error: " + t);
                     }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook setChoiceModeRate failed: " + t);
-        }
-
-        // 5. setRateMode(Context, int) -> sync min/peak_refresh_rate & support ColorOS 16 without sub-dropdown
-        try {
-            XposedHelpers.findAndHookMethod(utilsName, cl, "setRateMode", Context.class, int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Context ctx = (Context) param.args[0];
-                        int reqMode = (Integer) param.args[1];
-                        // Whenever High (mode 3) is applied, preserve user's selected >120 Hz choice
-                        // (fixes ColorOS 16 reverting 165 -> 120 -> 165 back to mode 3 on OnePlus 15,
-                        // while still allowing explicit 120 Hz selection because choice_mode_rate == 120).
-                        if (reqMode == 3 && ctx != null) {
-                            int maxHz = getMaxDrmHz(ctx);
-                            if (maxHz > 120) {
-                                int fallbackChoice = sHasSubDropdown ? 120 : maxHz;
-                                int choice = Settings.Secure.getInt(ctx.getContentResolver(), KEY_CHOICE_RATE, fallbackChoice);
-                                if (choice > 120 && isValidHighChoice(ctx, choice)) {
-                                    param.args[1] = resolveSettingsRateIndex(settingsUtilsCls, choice);
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Context ctx = (Context) param.args[0];
-                        int appliedMode = (Integer) param.getResult();
-                        ContentResolver cr = ctx.getContentResolver();
-                        float maxHz = (float) getMaxDrmHz(ctx);
-                        if (appliedMode == 0) {
-                            Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
-                            Settings.System.putFloat(cr, "peak_refresh_rate", maxHz);
-                        } else if (appliedMode == 2) {
-                            Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
-                            Settings.System.putFloat(cr, "peak_refresh_rate", 60.0f);
-                        } else {
-                            float hz = rateIndexToHz(appliedMode);
-                            if (hz > 0.0f) {
-                                Settings.System.putFloat(cr, "peak_refresh_rate", hz);
-                                Settings.System.putFloat(cr, "min_refresh_rate", hz);
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook setRateMode failed: " + t);
-        }
-
-        // 6. setupRefreshRateSettingEntries(int) -> dynamically populate hardware-supported high rates
-        // (120/144/165 on OP15; 120/144/165/185/200 on OP16 AA688)
-        try {
-            XposedHelpers.findAndHookMethod(fragName, cl, "setupRefreshRateSettingEntries", int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(final MethodHookParam param) {
-                    try {
-                        sHasSubDropdown = true;
-                        Object pref = XposedHelpers.getObjectField(param.thisObject, "mRefreshRateSettingPreference");
-                        if (pref == null) {
-                            return;
-                        }
-                        Context ctx = null;
-                        try {
-                            ctx = (Context) XposedHelpers.callMethod(pref, "getContext");
-                        } catch (Throwable ignored) {
-                        }
-                        int[] menuRates = getMenuRates(ctx);
-                        String unit = hzUnitSuffix();
-                        String[] entries = new String[menuRates.length];
-                        String[] values = new String[menuRates.length];
-                        for (int i = 0; i < menuRates.length; i++) {
-                            entries[i] = menuRates[i] + unit;
-                            values[i] = String.valueOf(menuRates[i]);
-                        }
-                        XposedHelpers.callMethod(pref, "setEntries", (Object) entries);
-                        XposedHelpers.callMethod(pref, "setEntryValues", (Object) values);
-
-                        Class<?> listenerIface = XposedHelpers.findClass("androidx.preference.Preference$OnPreferenceChangeListener", cl);
-                        Object listener = Proxy.newProxyInstance(
-                            cl,
-                            new Class<?>[]{listenerIface},
-                            new InvocationHandler() {
-                                @Override
-                                public Object invoke(Object proxy, Method method, Object[] args) {
-                                    if ("onPreferenceChange".equals(method.getName()) && args != null && args.length >= 2) {
-                                        try {
-                                            int hz = Integer.parseInt(String.valueOf(args[1]));
-                                            XposedHelpers.callMethod(param.thisObject, "applyRefreshRateSetting", hz);
-                                            return Boolean.TRUE;
-                                        } catch (Throwable t) {
-                                            XposedBridge.log(TAG + "onPreferenceChange error: " + t);
-                                            return Boolean.FALSE;
-                                        }
-                                    }
-                                    return null;
-                                }
-                            }
-                        );
-                        XposedHelpers.callMethod(pref, "setOnPreferenceChangeListener", listener);
-                        param.setResult(null);
-                    } catch (Throwable t) {
-                        XposedBridge.log(TAG + "setupRefreshRateSettingEntries error: " + t);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook setupRefreshRateSettingEntries skipped/not present (ColorOS 16 fallback active): " + t);
-        }
-
-        // 7. refreshRateSettingSummary(int extremeRate, int choiceModeRate) -> show exact selected Hz
-        try {
-            XposedHelpers.findAndHookMethod(fragName, cl, "refreshRateSettingSummary", int.class, int.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        sHasSubDropdown = true;
-                        Object pref = XposedHelpers.getObjectField(param.thisObject, "mRefreshRateSettingPreference");
-                        if (pref == null) {
-                            return;
-                        }
-                        Context ctx = null;
-                        try {
-                            ctx = (Context) XposedHelpers.callMethod(pref, "getContext");
-                        } catch (Throwable ignored) {
-                        }
-                        int maxHz = getMaxDrmHz(ctx);
-                        int choice = (Integer) param.args[1];
-                        if (!isValidHighChoice(ctx, choice)) {
-                            choice = maxHz;
-                        }
-                        XposedHelpers.callMethod(param.thisObject, "setupRefreshRateSettingEntries", maxHz);
-                        XposedHelpers.callMethod(pref, "setAssignment", choice + hzUnitSuffix());
-                        XposedHelpers.callMethod(pref, "setValue", String.valueOf(choice));
-                        param.setResult(null);
-                    } catch (Throwable t) {
-                        XposedBridge.log(TAG + "refreshRateSettingSummary error: " + t);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + "Hook refreshRateSettingSummary skipped/not present: " + t);
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "Hook refreshRateSettingSummary skipped/not present: " + t);
+            }
         }
 
         XposedBridge.log(TAG + "com.android.settings hooks installed");

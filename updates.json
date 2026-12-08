@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.2",
-  "versionCode": 11,
+  "version": "2.3",
+  "versionCode": 12,
   "updated_at": "2026-12-08",
-  "file": "OP16HzUnlock-2.2.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.2/OP16HzUnlock-2.2.apk",
-  "changelog": "Исправлен баг на OnePlus 15 (ColorOS 16/17), когда после переключения 165 → 120 → 165 Гц экран застревал на 120 Гц: автоматическая очистка застрявшего термального голоса PRIORITY_HIGH_TEMPERATURE при возврате на 144/165/185+ Гц и остывании, защита от зажима rateId=7→3 в ScreenRefreshUtils.hzToRateIndex / setRateMode / SettingsObserver; добавлен дамп RefreshRate Votes в кнопку диагностики."
+  "file": "OP16HzUnlock-2.3.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.3/OP16HzUnlock-2.3.apk",
+  "changelog": "Исправлен баг на OnePlus 15 (CPH2747 / OxygenOS 17 / ColorOS 17), когда после 165 Гц выбор 144 или 120 Гц оставался на 165-33: прямая запись choice_mode_rate и oplus_customize_screen_refresh_rate (user 0) из обработчика списка без зависимости от приватного applyRefreshRateSetting, исправление Proxy equals/hashCode, отказ от перезаписи явных 120/144 Гц в normalizeHighRefreshGear/setRateMode, полная синхронизация mCurrentDefaultRateId/mOverridePeakRefreshRate/min_refresh_rate (0 для 120 Гц = полный LTPO 1–120 Гц), плюс расширенный дамп диагностики (OplusPolicy, DisplayModeDirector, DT ADFR таблицы и логи модуля)."
 }

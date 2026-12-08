@@ -48,7 +48,7 @@
 
 ## Установка
 
-1. Скачайте и установите **`OP16HzUnlock-2.2.apk`** из раздела [Releases](../../releases).
+1. Скачайте и установите **`OP16HzUnlock-2.3.apk`** из раздела [Releases](../../releases).
 2. Откройте **LSPosed / Vector Manager → Модули → OP15/16 Hz Unlock** и включите модуль.
 3. Отметьте в области действия (Scope) ровно **2 пункта**:
    - **Система Android** (`system`)

@@ -48,7 +48,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.2.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.3.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable **exactly 2 targets** in Scope:
    - **System Framework** (`system`)
