@@ -6,12 +6,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -68,6 +70,29 @@ public class SettingsActivity extends Activity {
     private int mAutoTargetHz = 0;
     private boolean mAutoKeep60 = true;
 
+    private final List<Button> mThermalTrigButtons = new ArrayList<>();
+    private final List<Integer> mThermalTrigValues = new ArrayList<>();
+    private final List<Button> mThermalCapButtons = new ArrayList<>();
+    private final List<Integer> mThermalCapValues = new ArrayList<>();
+    private TextView mTvThermalHeader;
+    private TextView mTvThermalState;
+    private int mThermalTriggerC = 45;
+    private int mThermalCapHz = 120;
+
+    private final List<Button> mBatPctButtons = new ArrayList<>();
+    private final List<Integer> mBatPctValues = new ArrayList<>();
+    private final List<Button> mBatCapButtons = new ArrayList<>();
+    private final List<Integer> mBatCapValues = new ArrayList<>();
+    private TextView mTvBatHeader;
+    private TextView mTvBatState;
+    private int mBatThresholdPct = 0;
+    private int mBatCapHz = 60;
+
+    private final List<Button> mPowerSaveButtons = new ArrayList<>();
+    private final List<Integer> mPowerSaveValues = new ArrayList<>();
+    private TextView mTvPowerSaveState;
+    private int mPowerSaveHz = 0;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -86,6 +111,13 @@ public class SettingsActivity extends Activity {
         buildUi();
         refreshDeviceInfo();
         runUpdateCheck(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        syncAllPolicyUiFromSettings();
+        refreshDeviceInfo();
     }
 
     private int dp(int v) {
@@ -147,13 +179,22 @@ public class SettingsActivity extends Activity {
     }
 
     private void buildUi() {
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackgroundColor(BG_PAGE);
+        frame.setFitsSystemWindows(true);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG_PAGE);
         scroll.setFillViewport(true);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        frame.addView(scroll);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(40), dp(16), dp(28));
+        root.setPadding(dp(16), dp(16), dp(16), dp(24));
         scroll.addView(root);
 
         // Header
@@ -179,7 +220,16 @@ public class SettingsActivity extends Activity {
         // Card 1: Manual Auto-Mode ("Автовыбор") Behavior Control (instant, no reboot)
         root.addView(buildAutoModeCard());
 
-        // Card 2: GitHub Auto-Updater
+        // Card 2: Thermal Control (trigger temperature & target cap Hz)
+        root.addView(buildThermalCard());
+
+        // Card 3: Battery Level Auto-Cap (low battery % -> cap Hz)
+        root.addView(buildBatteryCard());
+
+        // Card 4: Power Save Mode Refresh Rate Control
+        root.addView(buildPowerSaveCard());
+
+        // Card 5: GitHub Auto-Updater
         LinearLayout updCard = makeCard("🔄 Обновления через GitHub");
 
         LinearLayout swRow = new LinearLayout(this);
@@ -320,8 +370,403 @@ public class SettingsActivity extends Activity {
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         root.addView(note);
 
-        setContentView(scroll);
+        setContentView(frame);
+        syncAllPolicyUiFromSettings();
+    }
+
+    private interface IntAction {
+        void onSelect(int value);
+    }
+
+    private TextView makeSectionLabel(String text, int topMarginDp) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(TEXT_MUTED);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.topMargin = dp(topMarginDp);
+        lp.bottomMargin = dp(6);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private void addChipGrid(
+        LinearLayout parent,
+        int[] values,
+        String[] labels,
+        int perRow,
+        List<Button> outButtons,
+        List<Integer> outValues,
+        final IntAction onClick
+    ) {
+        outButtons.clear();
+        outValues.clear();
+        LinearLayout row = null;
+        for (int i = 0; i < values.length; i++) {
+            if (i % perRow == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                if (i > 0) {
+                    rlp.topMargin = dp(6);
+                }
+                row.setLayoutParams(rlp);
+                parent.addView(row);
+            }
+            final int val = values[i];
+            Button chip = new Button(this);
+            chip.setText(labels[i]);
+            chip.setAllCaps(false);
+            chip.setSingleLine(true);
+            chip.setTextColor(TEXT_MAIN);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+            chip.setMinimumWidth(0);
+            chip.setMinWidth(0);
+            chip.setMinimumHeight(dp(36));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i % perRow > 0) {
+                clp.leftMargin = dp(6);
+            }
+            chip.setLayoutParams(clp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onClick.onSelect(val);
+                }
+            });
+            outButtons.add(chip);
+            outValues.add(Integer.valueOf(val));
+            row.addView(chip);
+        }
+    }
+
+    private void styleChips(List<Button> buttons, List<Integer> values, int selectedValue, boolean enabled, int activeBg, int activeBorder) {
+        for (int i = 0; i < buttons.size(); i++) {
+            int val = values.get(i).intValue();
+            boolean sel = (val == selectedValue);
+            Button b = buttons.get(i);
+            b.setEnabled(enabled);
+            b.setAlpha(enabled ? 1.0f : 0.42f);
+            b.setBackground(roundedBox(sel ? activeBg : BTN_DARK, sel ? activeBorder : BORDER_CARD, 9));
+            b.setTextColor(sel ? Color.WHITE : TEXT_MAIN);
+        }
+    }
+
+    private int getMaxSupportedDrmHz() {
+        int maxHz = 165;
+        try {
+            DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            Display d = (dm != null) ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            if (d != null) {
+                int best = 0;
+                for (Display.Mode m : d.getSupportedModes()) {
+                    int hz = Math.round(m.getRefreshRate());
+                    if (hz > best) {
+                        best = hz;
+                    }
+                }
+                if (best >= 120) {
+                    maxHz = best;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return maxHz;
+    }
+
+    private LinearLayout buildThermalCard() {
+        LinearLayout card = makeCard("🌡️ Термоконтроль частоты");
+
+        mTvThermalHeader = makeSectionLabel("Порог температуры батареи", 0);
+        card.addView(mTvThermalHeader);
+
+        int[] trigVals = new int[]{0, 42, 44, 45, 47, 49};
+        String[] trigLbls = new String[]{"Штатно", "42 °C", "44 °C", "45 °C", "47 °C", "49 °C"};
+        addChipGrid(card, trigVals, trigLbls, 3, mThermalTrigButtons, mThermalTrigValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyThermalSetting(val, mThermalCapHz);
+            }
+        });
+
+        card.addView(makeSectionLabel("Сбрасывать при нагреве до:", 10));
+
+        int maxHz = getMaxSupportedDrmHz();
+        int[] capVals = (maxHz >= 165) ? new int[]{60, 90, 120, 144, 165} : new int[]{60, 90, 120, 144};
+        String[] capLbls = new String[capVals.length];
+        for (int i = 0; i < capVals.length; i++) {
+            capLbls[i] = capVals[i] + " Гц";
+        }
+        addChipGrid(card, capVals, capLbls, capVals.length, mThermalCapButtons, mThermalCapValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyThermalSetting(mThermalTriggerC, val);
+            }
+        });
+
+        mTvThermalState = new TextView(this);
+        mTvThermalState.setTextColor(TEXT_MUTED);
+        mTvThermalState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        slp.topMargin = dp(8);
+        mTvThermalState.setLayoutParams(slp);
+        card.addView(mTvThermalState);
+        return card;
+    }
+
+    private LinearLayout buildBatteryCard() {
+        LinearLayout card = makeCard("🔋 Частота от уровня заряда");
+
+        mTvBatHeader = makeSectionLabel("Снижать частоту при заряде ниже (отключается на зарядке):", 0);
+        card.addView(mTvBatHeader);
+
+        int[] pctVals = new int[]{0, 10, 15, 20, 25, 30};
+        String[] pctLbls = new String[]{"Выкл", "≤ 10%", "≤ 15%", "≤ 20%", "≤ 25%", "≤ 30%"};
+        addChipGrid(card, pctVals, pctLbls, 3, mBatPctButtons, mBatPctValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyBatterySetting(val, mBatCapHz);
+            }
+        });
+
+        card.addView(makeSectionLabel("Ограничивать частоту до:", 10));
+
+        int[] capVals = new int[]{60, 90, 120, 144};
+        String[] capLbls = new String[]{"60 Гц", "90 Гц", "120 Гц", "144 Гц"};
+        addChipGrid(card, capVals, capLbls, 4, mBatCapButtons, mBatCapValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyBatterySetting(mBatThresholdPct, val);
+            }
+        });
+
+        mTvBatState = new TextView(this);
+        mTvBatState.setTextColor(TEXT_MUTED);
+        mTvBatState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        slp.topMargin = dp(8);
+        mTvBatState.setLayoutParams(slp);
+        card.addView(mTvBatState);
+        return card;
+    }
+
+    private LinearLayout buildPowerSaveCard() {
+        LinearLayout card = makeCard("⚡ Режим экономии энергии");
+
+        card.addView(makeSectionLabel("Частота экрана при включённом энергосбережении (ColorOS / OxygenOS):", 0));
+
+        int[] psVals = new int[]{0, 60, 90, 120, 144, -1};
+        String[] psLbls = new String[]{"Штатно", "60 Гц", "90 Гц", "120 Гц", "144 Гц", "Не снижать"};
+        addChipGrid(card, psVals, psLbls, 3, mPowerSaveButtons, mPowerSaveValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyPowerSaveSetting(val);
+            }
+        });
+
+        mTvPowerSaveState = new TextView(this);
+        mTvPowerSaveState.setTextColor(TEXT_MUTED);
+        mTvPowerSaveState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        slp.topMargin = dp(8);
+        mTvPowerSaveState.setLayoutParams(slp);
+        card.addView(mTvPowerSaveState);
+        return card;
+    }
+
+    private void syncAllPolicyUiFromSettings() {
         syncAutoModeUiFromSettings();
+        try {
+            mThermalTriggerC = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 45);
+            mThermalCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, 120);
+            mBatThresholdPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
+            mBatCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
+            mPowerSaveHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
+        } catch (Throwable ignored) {
+        }
+        renderExtraPolicyCards();
+    }
+
+    private void renderExtraPolicyCards() {
+        float liveTempC = 0.0f;
+        int livePct = -1;
+        boolean liveCharging = false;
+        boolean lowPowerOn = false;
+        try {
+            Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int tenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                if (tenths > 0) {
+                    liveTempC = tenths / 10.0f;
+                }
+                int lv = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int sc = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (lv >= 0 && sc > 0) {
+                    livePct = (lv * 100) / sc;
+                }
+                int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                liveCharging = (plugged != 0) || (status == BatteryManager.BATTERY_STATUS_CHARGING);
+            }
+            lowPowerOn = Settings.Global.getInt(getContentResolver(), "low_power", 0) == 1
+                || Settings.System.getInt(getContentResolver(), "super_powersave_mode_state", 0) == 1;
+        } catch (Throwable ignored) {
+        }
+
+        // Thermal card
+        if (mTvThermalHeader != null) {
+            String tSuffix = (liveTempC > 0.0f)
+                ? String.format(Locale.US, " (сейчас %.1f °C):", liveTempC)
+                : ":";
+            mTvThermalHeader.setText("Порог температуры батареи" + tSuffix);
+        }
+        styleChips(mThermalTrigButtons, mThermalTrigValues, mThermalTriggerC, true, ACCENT_RED, 0xFFFB7185);
+        styleChips(mThermalCapButtons, mThermalCapValues, mThermalCapHz, mThermalTriggerC > 0, ACCENT_BLUE, 0xFF60A5FA);
+        if (mTvThermalState != null) {
+            if (mThermalTriggerC <= 0) {
+                mTvThermalState.setTextColor(TEXT_MUTED);
+                mTvThermalState.setText("Сейчас: штатный термоконтроль ColorOS (~40–43 °C → 120/90 Гц).");
+            } else {
+                float rel = Math.max(35.0f, mThermalTriggerC - 1.5f);
+                int emerg = Math.max(50, mThermalTriggerC + 3);
+                mTvThermalState.setTextColor(0xFFFCA5A5);
+                mTvThermalState.setText(String.format(
+                    Locale.US,
+                    "Порог %d °C (снятие < %.1f °C) → сброс до %d Гц · аварийка ≥ %d °C.",
+                    mThermalTriggerC, rel, mThermalCapHz, emerg
+                ));
+            }
+        }
+
+        // Battery level card
+        if (mTvBatHeader != null) {
+            String bSuffix = (livePct >= 0)
+                ? (" (сейчас " + livePct + "%" + (liveCharging ? " ⚡" : "") + "):")
+                : ":";
+            mTvBatHeader.setText("Снижать частоту при заряде ниже" + bSuffix);
+        }
+        styleChips(mBatPctButtons, mBatPctValues, mBatThresholdPct, true, ACCENT_GREEN, 0xFF4ADE80);
+        styleChips(mBatCapButtons, mBatCapValues, mBatCapHz, mBatThresholdPct > 0, ACCENT_BLUE, 0xFF60A5FA);
+        if (mTvBatState != null) {
+            if (mBatThresholdPct <= 0) {
+                mTvBatState.setTextColor(TEXT_MUTED);
+                mTvBatState.setText("Сейчас: отключено (частота не зависит от % заряда).");
+            } else {
+                mTvBatState.setTextColor(0xFF86EFAC);
+                mTvBatState.setText("При ≤ " + mBatThresholdPct + "% (не на зарядке) → " + mBatCapHz
+                    + " Гц + LTPO 1 Гц · снятие при ≥ " + (mBatThresholdPct + 2) + "% или зарядке.");
+            }
+        }
+
+        // Power Save card
+        styleChips(mPowerSaveButtons, mPowerSaveValues, mPowerSaveHz, true, ACCENT_BLUE, 0xFF60A5FA);
+        if (mTvPowerSaveState != null) {
+            String psBadge = lowPowerOn ? "Энергосбережение: ВКЛ · " : "Энергосбережение: выкл · ";
+            if (mPowerSaveHz == 0) {
+                mTvPowerSaveState.setTextColor(TEXT_MUTED);
+                mTvPowerSaveState.setText(psBadge + "штатно ColorOS (60 Гц).");
+            } else if (mPowerSaveHz == -1) {
+                mTvPowerSaveState.setTextColor(0xFF93C5FD);
+                mTvPowerSaveState.setText(psBadge + "частота НЕ снижается (держится выбранный режим).");
+            } else {
+                mTvPowerSaveState.setTextColor(0xFF86EFAC);
+                mTvPowerSaveState.setText(psBadge + "держит " + mPowerSaveHz + " Гц + LTPO 1 Гц.");
+            }
+        }
+    }
+
+    private void applyThermalSetting(final int triggerC, final int capHz) {
+        mThermalTriggerC = triggerC;
+        mThermalCapHz = capHz;
+        renderExtraPolicyCards();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok1 = writeGlobalInt(RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, triggerC);
+                final boolean ok2 = writeGlobalInt(RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, capHz);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok1 && ok2) {
+                            String msg = (triggerC <= 0)
+                                ? "Термоконтроль: штатный режим ColorOS"
+                                : ("Термоконтроль: ≥ " + triggerC + " °C → " + capHz + " Гц");
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su), чтобы сохранить термоконтроль", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzThermalCfg").start();
+    }
+
+    private void applyBatterySetting(final int pct, final int capHz) {
+        mBatThresholdPct = pct;
+        mBatCapHz = capHz;
+        renderExtraPolicyCards();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok1 = writeGlobalInt(RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, pct);
+                final boolean ok2 = writeGlobalInt(RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, capHz);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok1 && ok2) {
+                            String msg = (pct <= 0)
+                                ? "Ограничение по заряду отключено"
+                                : ("Заряд ≤ " + pct + "% → " + capHz + " Гц");
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su), чтобы сохранить настройку заряда", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzBatCfg").start();
+    }
+
+    private void applyPowerSaveSetting(final int psHz) {
+        mPowerSaveHz = psHz;
+        renderExtraPolicyCards();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = writeGlobalInt(RefreshRateUnlockHook.KEY_POWERSAVE_HZ, psHz);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            String msg = (psHz == 0)
+                                ? "Энергосбережение: штатно (60 Гц)"
+                                : (psHz == -1 ? "Энергосбережение: частота не снижается" : ("Энергосбережение: " + psHz + " Гц"));
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su), чтобы сохранить энергосбережение", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzPsCfg").start();
     }
 
     private List<Integer> getSupportedAutoTargetOptions() {
@@ -593,6 +1038,11 @@ public class SettingsActivity extends Activity {
             float peakR = Settings.System.getFloat(getContentResolver(), "peak_refresh_rate", -1f);
             int autoHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, 0);
             boolean autoKeep60 = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_KEEP_60, 1) != 0;
+            int thTrig = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 45);
+            int thCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, 120);
+            int batPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
+            int batCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
+            int psHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
             sb.append(String.format(
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
@@ -602,6 +1052,13 @@ public class SettingsActivity extends Activity {
                     ? "штатно (90/120 Гц)\n"
                     : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓\n" : " · принудительно\n"))
             );
+            sb.append("Термо: ").append(
+                thTrig <= 0 ? "штатно" : ("≥" + thTrig + "°C→" + thCap + " Гц")
+            ).append(" · Заряд: ").append(
+                batPct <= 0 ? "выкл" : ("≤" + batPct + "%→" + batCap + " Гц")
+            ).append(" · Эконом: ").append(
+                psHz == 0 ? "штатно" : (psHz == -1 ? "не снижать" : (psHz + " Гц"))
+            ).append('\n');
         } catch (Throwable ignored) {
         }
 

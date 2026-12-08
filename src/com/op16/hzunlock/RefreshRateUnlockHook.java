@@ -43,6 +43,11 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static final String KEY_CHOICE_RATE = "choice_mode_rate";
     public static final String KEY_AUTO_TARGET_HZ = "op16hz_auto_target_hz";
     public static final String KEY_AUTO_KEEP_60 = "op16hz_auto_keep_60";
+    public static final String KEY_THERMAL_TRIGGER_C = "op16hz_thermal_trigger_c";
+    public static final String KEY_THERMAL_CAP_HZ = "op16hz_thermal_cap_hz";
+    public static final String KEY_BATTERY_LEVEL_PCT = "op16hz_battery_level_pct";
+    public static final String KEY_BATTERY_CAP_HZ = "op16hz_battery_cap_hz";
+    public static final String KEY_POWERSAVE_HZ = "op16hz_powersave_hz";
 
     // Hardware paths for OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd DDIC 200.55 Hz OC
     private static final String PATH_WRITE_PANEL_REG = "/sys/kernel/oplus_display/write_panel_reg";
@@ -106,6 +111,18 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile int sSettingMode = 0;
     private static volatile int sAutoTargetHz = 0;
     private static volatile boolean sAutoKeep60 = true;
+    // Configurable Thermal Control (0 = stock ColorOS thermal policy; default 45 C -> 120 Hz)
+    private static volatile int sThermalTriggerC = 45;
+    private static volatile int sThermalCapHz = 120;
+    // Configurable Low-Battery Auto-Cap (0 = disabled; auto-clears while charging, +2% hysteresis)
+    private static volatile int sBatteryThresholdPct = 0;
+    private static volatile int sBatteryCapHz = 60;
+    private static volatile int sBatteryLevelPct = 100;
+    private static volatile boolean sBatteryCharging = false;
+    private static volatile boolean sBatteryCapActive = false;
+    // Configurable Power Save Mode behavior (0 = stock 60 Hz; -1 = keep pre-powersave rate; 60/90/120/144 = explicit Hz)
+    private static volatile int sPowerSaveHz = 0;
+    private static volatile boolean sPowerSaveActive = false;
     private static volatile float sHighTempCapHz = 0.0f;
     private static volatile float sBatteryTempC = 0.0f;
     private static volatile boolean sThermalThrottleLatched = false;
@@ -119,20 +136,141 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
     };
 
-    private static void reloadAutoConfig(ContentResolver cr) {
+    private static float getThermalEmergencyC() {
+        return Math.max(THERMAL_EMERGENCY_C, (float) sThermalTriggerC + 3.0f);
+    }
+
+    private static float getThermalReleaseC() {
+        return Math.max(35.0f, (float) sThermalTriggerC - 1.5f);
+    }
+
+    private static void reloadPolicyConfigs(ContentResolver cr) {
         if (cr == null) {
             return;
         }
         try {
-            int hz = Settings.Global.getInt(cr, KEY_AUTO_TARGET_HZ, 0);
-            if (hz > 0 && hz < 90) {
-                hz = 0;
+            int autoHz = Settings.Global.getInt(cr, KEY_AUTO_TARGET_HZ, 0);
+            if (autoHz > 0 && autoHz < 90) {
+                autoHz = 0;
             }
-            boolean keep60 = Settings.Global.getInt(cr, KEY_AUTO_KEEP_60, 1) != 0;
-            sAutoTargetHz = hz;
-            sAutoKeep60 = keep60;
+            sAutoTargetHz = autoHz;
+            sAutoKeep60 = Settings.Global.getInt(cr, KEY_AUTO_KEEP_60, 1) != 0;
+
+            int trigC = Settings.Global.getInt(cr, KEY_THERMAL_TRIGGER_C, 45);
+            if (trigC != 0 && (trigC < 38 || trigC > 52)) {
+                trigC = 45;
+            }
+            sThermalTriggerC = trigC;
+
+            int thCap = Settings.Global.getInt(cr, KEY_THERMAL_CAP_HZ, 120);
+            if (thCap < 60 || thCap > 185) {
+                thCap = 120;
+            }
+            sThermalCapHz = thCap;
+
+            int batPct = Settings.Global.getInt(cr, KEY_BATTERY_LEVEL_PCT, 0);
+            if (batPct < 0 || batPct > 50) {
+                batPct = 0;
+            }
+            sBatteryThresholdPct = batPct;
+
+            int batCap = Settings.Global.getInt(cr, KEY_BATTERY_CAP_HZ, 60);
+            if (batCap < 60 || batCap > 165) {
+                batCap = 60;
+            }
+            sBatteryCapHz = batCap;
+
+            int psHz = Settings.Global.getInt(cr, KEY_POWERSAVE_HZ, 0);
+            if (psHz != 0 && psHz != -1 && (psHz < 60 || psHz > 185)) {
+                psHz = 0;
+            }
+            sPowerSaveHz = psHz;
+
+            boolean lowPower = Settings.Global.getInt(cr, "low_power", 0) == 1;
+            boolean superPs = Settings.System.getInt(cr, "super_powersave_mode_state", 0) == 1;
+            sPowerSaveActive = lowPower || superPs;
+
+            // Re-evaluate battery cap latch immediately when threshold changes
+            if (sBatteryThresholdPct <= 0 || sBatteryCharging) {
+                sBatteryCapActive = false;
+            } else if (sBatteryLevelPct <= sBatteryThresholdPct) {
+                sBatteryCapActive = true;
+            } else if (sBatteryLevelPct >= sBatteryThresholdPct + 2) {
+                sBatteryCapActive = false;
+            }
+
+            // Re-evaluate thermal latch immediately when threshold changes
+            if (sThermalTriggerC <= 0) {
+                sThermalThrottleLatched = false;
+            } else if (sBatteryTempC > 0.0f) {
+                if (sBatteryTempC >= (float) sThermalTriggerC) {
+                    sThermalThrottleLatched = true;
+                } else if (sBatteryTempC < getThermalReleaseC()) {
+                    sThermalThrottleLatched = false;
+                }
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static float getActiveCapHz() {
+        float cap = 0.0f;
+        if (sBatteryCapActive && sBatteryCapHz > 0) {
+            cap = (float) sBatteryCapHz;
+        }
+        if (sThermalTriggerC > 0 && sThermalThrottleLatched && sThermalCapHz > 0) {
+            float emerg = getThermalEmergencyC();
+            if (sBatteryTempC <= 0.0f || sBatteryTempC < emerg) {
+                float th = (float) sThermalCapHz;
+                cap = (cap <= 0.0f) ? th : Math.min(cap, th);
+            }
+        }
+        return cap;
+    }
+
+    private static int applyActiveCapToMode(int candidateModeId) {
+        float capHz = getActiveCapHz();
+        if (capHz <= 0.0f || isAodMode(candidateModeId)) {
+            return candidateModeId;
+        }
+        float curHz = (candidateModeId > 0) ? rateIndexToHz(candidateModeId) : 0.0f;
+        if (curHz <= 0.0f || curHz > capHz + 0.5f) {
+            int capMode = hzToRateIndex(Math.round(capHz));
+            if (capMode > 0) {
+                return capMode;
+            }
+        }
+        return candidateModeId;
+    }
+
+    private static int resolveEffectiveSettingMode(ContentResolver cr, int rawMode) {
+        if (!sPowerSaveActive) {
+            return rawMode;
+        }
+        int psHz = sPowerSaveHz;
+        if (psHz == 0) {
+            return rawMode;
+        }
+        if (psHz == -1) {
+            if (cr != null) {
+                try {
+                    int pre = Settings.System.getInt(cr, "power_save_pre_refresh_state", -1);
+                    if (pre >= 0 && pre != 2) {
+                        return pre;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (rawMode == 2) {
+                    int choice = getSecureIntUser0(cr, KEY_CHOICE_RATE, 0);
+                    if (choice >= 120) {
+                        return hzToRateIndex(choice);
+                    }
+                }
+            }
+            return rawMode;
+        }
+        int psMode = hzToRateIndex(psHz);
+        return (psMode > 0) ? psMode : rawMode;
     }
 
     private static int resolveAutoPreferredMode(int orig, Object policyOuter) {
@@ -168,25 +306,23 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return targetMode;
     }
 
-    private static void triggerAutoModeRefresh() {
-        if (sSettingMode != 0) {
-            return;
-        }
+    private static void triggerPolicyRefresh(String reason) {
         Object obs = sSettingsObserver;
         if (obs != null) {
             try {
                 XposedHelpers.callMethod(obs, "onRefreshRateSettingChange", Boolean.TRUE);
             } catch (Throwable t) {
-                XposedBridge.log(TAG + "triggerAutoModeRefresh(obs) error: " + t);
+                XposedBridge.log(TAG + "triggerPolicyRefresh(obs," + reason + ") error: " + t);
             }
         }
         Object policy = sPolicyImpl;
         if (policy != null) {
             try {
-                XposedHelpers.callMethod(policy, "requestUpadate", "op16hz_auto_cfg");
+                XposedHelpers.callMethod(policy, "requestUpadate", reason);
             } catch (Throwable ignored) {
             }
         }
+        notifyDdicSettingsChanged(reason);
     }
 
     private static int getSecureIntUser0(ContentResolver cr, String key, int defVal) {
@@ -598,13 +734,21 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (cr == null) {
             return false;
         }
-        int mode = Settings.Secure.getInt(cr, KEY_REFRESH_MODE, 0);
-        sSettingMode = mode;
+        int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, 0);
+        int effMode = resolveEffectiveSettingMode(cr, rawMode);
+        sSettingMode = effMode;
         if (!isAA688Panel()) {
             return false;
         }
-        int choice = Settings.Secure.getInt(cr, KEY_CHOICE_RATE, 165);
-        return rateIndexToHz(mode) >= 180.0f && choice == 200;
+        float capHz = getActiveCapHz();
+        if (capHz > 0.0f && capHz < 185.0f) {
+            return false;
+        }
+        if (sPowerSaveActive && sPowerSaveHz != -1) {
+            return false;
+        }
+        int choice = getSecureIntUser0(cr, KEY_CHOICE_RATE, 165);
+        return rateIndexToHz(effMode) >= 180.0f && choice == 200;
     }
 
     private static String normalizeHex(String raw) {
@@ -819,11 +963,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private static void reevaluateHighTempVote(String reason) {
-        if (!isUnlockedHighMode(sSettingMode)) {
-            return;
-        }
         float tempC = readLiveBatteryTempC();
-        if (tempC > 0.0f && tempC < THERMAL_RELEASE_C) {
+        float triggerC = (float) sThermalTriggerC;
+        float releaseC = getThermalReleaseC();
+        if (sThermalTriggerC <= 0) {
+            sThermalThrottleLatched = false;
+        } else if (tempC > 0.0f && tempC < releaseC) {
             sThermalThrottleLatched = false;
         }
         Object policy = sPolicyImpl;
@@ -839,9 +984,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + "reevaluateHighTempVote(" + reason + ") via policy failed: " + t);
             }
         }
-        // Fallback if a stale PRIORITY_HIGH_TEMPERATURE vote survived mode switch (e.g. 165 -> 120 -> 165 on ColorOS 16)
+        // Fallback if a stale PRIORITY_HIGH_TEMPERATURE vote survived mode switch or config change
         Object core = sRefreshRateCore;
-        if (core != null && sHighTempCapHz > 0.0f && tempC > 0.0f && tempC < THERMAL_TRIGGER_C && !sThermalThrottleLatched) {
+        if (core != null && sThermalTriggerC > 0 && sHighTempCapHz > 0.0f && tempC > 0.0f && tempC < triggerC && !sThermalThrottleLatched) {
             try {
                 Object lock = null;
                 try {
@@ -864,34 +1009,73 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void onBatteryTempUpdated(float tempC) {
-        if (tempC <= 0.0f) {
+    private static void onBatteryIntentUpdated(Intent intent, boolean allowRefresh) {
+        if (intent == null) {
             return;
         }
-        sBatteryTempC = tempC;
-        if (!isUnlockedHighMode(sSettingMode)) {
-            if (tempC < THERMAL_RELEASE_C) {
+        boolean policyChanged = false;
+
+        // 1. Update battery level % & charging state for Low-Battery Auto-Cap
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        if (level >= 0 && scale > 0) {
+            int pct = Math.max(0, Math.min(100, (level * 100) / scale));
+            int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            boolean charging = (plugged != 0) || (status == BatteryManager.BATTERY_STATUS_CHARGING);
+            sBatteryLevelPct = pct;
+            sBatteryCharging = charging;
+
+            boolean prevBatCap = sBatteryCapActive;
+            boolean nextBatCap = prevBatCap;
+            int thresh = sBatteryThresholdPct;
+            if (thresh <= 0 || charging) {
+                nextBatCap = false;
+            } else if (!prevBatCap && pct <= thresh) {
+                nextBatCap = true;
+            } else if (prevBatCap && pct >= thresh + 2) {
+                nextBatCap = false;
+            }
+            if (nextBatCap != prevBatCap) {
+                sBatteryCapActive = nextBatCap;
+                policyChanged = true;
+                XposedBridge.log(TAG + "Battery cap " + (nextBatCap ? "ACTIVE" : "CLEARED")
+                    + " (level=" + pct + "%, charging=" + charging + ", thresh=" + thresh + "%, cap=" + sBatteryCapHz + "Hz)");
+            }
+        }
+
+        // 2. Update battery temperature for customizable Thermal Control
+        int tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        if (tenths > 0) {
+            float tempC = tenths / 10.0f;
+            sBatteryTempC = tempC;
+            if (sThermalTriggerC > 0) {
+                float triggerC = (float) sThermalTriggerC;
+                float releaseC = getThermalReleaseC();
+                boolean prevLatched = sThermalThrottleLatched;
+                boolean nextLatched = prevLatched;
+                if (!prevLatched && tempC >= triggerC) {
+                    nextLatched = true;
+                } else if (prevLatched && tempC < releaseC) {
+                    nextLatched = false;
+                }
+                boolean staleCapBelowRelease = (!nextLatched && sHighTempCapHz > 0.0f && tempC < releaseC);
+                if (nextLatched != prevLatched || staleCapBelowRelease) {
+                    sThermalThrottleLatched = nextLatched;
+                    policyChanged = true;
+                    XposedBridge.log(TAG + "Thermal latch " + (nextLatched ? "ACTIVE" : "CLEARED")
+                        + " (temp=" + tempC + "C, trigger=" + triggerC + "C, cap=" + sThermalCapHz + "Hz)");
+                    if (allowRefresh) {
+                        reevaluateHighTempVote("battery_" + tempC + "C");
+                    }
+                }
+            } else {
                 sThermalThrottleLatched = false;
             }
-            return;
         }
-        if (sLastRawHighTempStatus <= 0 && sHighTempCapHz <= 0.0f) {
-            if (tempC < THERMAL_RELEASE_C) {
-                sThermalThrottleLatched = false;
-            }
-            return;
-        }
-        boolean prevLatched = sThermalThrottleLatched;
-        boolean nextLatched = prevLatched;
-        if (!prevLatched && tempC >= THERMAL_TRIGGER_C) {
-            nextLatched = true;
-        } else if (prevLatched && tempC < THERMAL_RELEASE_C) {
-            nextLatched = false;
-        }
-        boolean staleCapBelowRelease = (!nextLatched && sHighTempCapHz > 0.0f && tempC < THERMAL_RELEASE_C);
-        if (nextLatched != prevLatched || staleCapBelowRelease) {
-            sThermalThrottleLatched = nextLatched;
-            reevaluateHighTempVote("battery_" + tempC + "C");
+
+        if (policyChanged && allowRefresh) {
+            triggerPolicyRefresh("battery_state_change");
         }
     }
 
@@ -943,26 +1127,47 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             mResolver.registerContentObserver(Settings.Secure.getUriFor(KEY_CHOICE_RATE), false, observer);
             mResolver.registerContentObserver(Settings.Secure.getUriFor(KEY_REFRESH_MODE), false, observer);
 
-            ContentObserver autoCfgObserver = new ContentObserver(mHandler) {
+            ContentObserver policyCfgObserver = new ContentObserver(mHandler) {
                 @Override
                 public void onChange(boolean selfChange) {
-                    onAutoConfigChanged();
+                    onPolicyConfigChanged("policy_cfg");
                 }
 
                 @Override
                 public void onChange(boolean selfChange, Uri uri) {
-                    onAutoConfigChanged();
+                    onPolicyConfigChanged(uri != null ? uri.getLastPathSegment() : "policy_cfg");
                 }
 
-                private void onAutoConfigChanged() {
-                    reloadAutoConfig(mResolver);
-                    XposedBridge.log(TAG + "Auto config updated: targetHz=" + sAutoTargetHz + " keep60=" + sAutoKeep60 + " curMode=" + sSettingMode);
-                    triggerAutoModeRefresh();
+                private void onPolicyConfigChanged(final String src) {
+                    reloadPolicyConfigs(mResolver);
+                    XposedBridge.log(TAG + "Policy config updated (" + src + "): auto=" + sAutoTargetHz
+                        + " keep60=" + sAutoKeep60 + " thermal=" + sThermalTriggerC + "C->" + sThermalCapHz
+                        + " bat<=" + sBatteryThresholdPct + "%->" + sBatteryCapHz + " (active=" + sBatteryCapActive + ")"
+                        + " powerSave=" + sPowerSaveHz + " (active=" + sPowerSaveActive + ")");
+                    reevaluateHighTempVote("cfg_" + src);
+                    triggerPolicyRefresh("cfg_" + src);
+                    // Follow-up refresh after low_power toggle in case com.oplus.battery writes mode=2 100-250ms later
+                    if ("low_power".equals(src) || "super_powersave_mode_state".equals(src)) {
+                        mHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                reloadPolicyConfigs(mResolver);
+                                triggerPolicyRefresh("cfg_" + src + "_350ms");
+                            }
+                        }, 350L);
+                    }
                 }
             };
-            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_TARGET_HZ), false, autoCfgObserver);
-            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_KEEP_60), false, autoCfgObserver);
-            reloadAutoConfig(mResolver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_TARGET_HZ), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_KEEP_60), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_TRIGGER_C), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_CAP_HZ), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_BATTERY_LEVEL_PCT), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_BATTERY_CAP_HZ), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_POWERSAVE_HZ), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor("low_power"), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.System.getUriFor("super_powersave_mode_state"), false, policyCfgObserver);
+            reloadPolicyConfigs(mResolver);
 
             // 2. Observe display power state transitions (OFF / DOZE / DOZE_SUSPEND -> ON)
             final DisplayManager dm = (DisplayManager) mContext.getSystemService(Context.DISPLAY_SERVICE);
@@ -1022,10 +1227,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             onDisplayWake("ACTION_SCREEN_ON");
                         }
                     } else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
-                        int tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-                        if (tenths > 0) {
-                            onBatteryTempUpdated(tenths / 10.0f);
-                        }
+                        onBatteryIntentUpdated(intent, true);
                     }
                 }
             };
@@ -1038,10 +1240,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 sticky = mContext.registerReceiver(systemReceiver, filter, null, mHandler);
             }
             if (sticky != null) {
-                int tenths = sticky.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-                if (tenths > 0) {
-                    sBatteryTempC = tenths / 10.0f;
-                }
+                onBatteryIntentUpdated(sticky, false);
             }
 
             // 4. Initial sync on boot / soft-reboot
@@ -1175,7 +1374,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.4)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.5)...");
 
         try {
             sRrUtilsClass = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateUtils", cl);
@@ -1258,7 +1457,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
 
         // 1. OplusRefreshRateConfigs.getDefaultRateId(int pickMode)
-        // Map 4->4 (144Hz), 7->7 (165Hz), 8->8 (185Hz/200Hz OC), and Auto (0) -> user-configured sAutoTargetHz
+        // Map unlocked high modes, Auto (0) -> sAutoTargetHz, and apply active thermal/battery cap
         try {
             XposedHelpers.findAndHookMethod(
                 "com.android.server.wm.OplusRefreshRateConfigs", cl,
@@ -1267,12 +1466,26 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         int pickMode = (Integer) param.args[0];
+                        int resolved = -1;
                         if (isUnlockedHighMode(pickMode)) {
-                            param.setResult(pickMode);
+                            resolved = pickMode;
                         } else if (pickMode == 0 && sAutoTargetHz > 0) {
                             int autoMode = hzToRateIndex(sAutoTargetHz);
                             if (autoMode > 0) {
-                                param.setResult(Integer.valueOf(autoMode));
+                                resolved = autoMode;
+                            }
+                        } else if (sPowerSaveActive && sPowerSaveHz > 0) {
+                            int psMode = hzToRateIndex(sPowerSaveHz);
+                            if (psMode > 0) {
+                                resolved = psMode;
+                            }
+                        }
+                        if (resolved > 0) {
+                            param.setResult(Integer.valueOf(applyActiveCapToMode(resolved)));
+                        } else if (getActiveCapHz() > 0.0f && pickMode > 0) {
+                            int capped = applyActiveCapToMode(pickMode);
+                            if (capped != pickMode) {
+                                param.setResult(Integer.valueOf(capped));
                             }
                         }
                     }
@@ -1315,16 +1528,6 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             sPolicyImpl = outer;
                             int settingMode = (Integer) XposedHelpers.callMethod(outer, "getCurrentSettingMode");
                             int orig = (Integer) param.getResult();
-                            if (settingMode == 0 && sAutoTargetHz > 0) {
-                                int resolved = resolveAutoPreferredMode(orig, outer);
-                                if (resolved != orig) {
-                                    param.setResult(Integer.valueOf(resolved));
-                                }
-                                return;
-                            }
-                            if (!isUnlockedHighMode(settingMode)) {
-                                return;
-                            }
                             if (isAodMode(orig)) {
                                 return;
                             }
@@ -1335,7 +1538,17 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 }
                             } catch (Throwable ignored) {
                             }
-                            param.setResult(settingMode);
+
+                            int resolved = orig;
+                            if (settingMode == 0 && sAutoTargetHz > 0) {
+                                resolved = resolveAutoPreferredMode(orig, outer);
+                            } else if (isUnlockedHighMode(settingMode)) {
+                                resolved = settingMode;
+                            }
+                            resolved = applyActiveCapToMode(resolved);
+                            if (resolved != orig) {
+                                param.setResult(Integer.valueOf(resolved));
+                            }
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "getPickPreferredId error: " + t);
                         }
@@ -1359,16 +1572,6 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             sPolicyImpl = param.thisObject;
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
                             int orig = (Integer) param.args[0];
-                            if (settingMode == 0 && sAutoTargetHz > 0) {
-                                int resolved = resolveAutoPreferredMode(orig, param.thisObject);
-                                if (resolved != orig) {
-                                    param.args[0] = Integer.valueOf(resolved);
-                                }
-                                return;
-                            }
-                            if (!isUnlockedHighMode(settingMode)) {
-                                return;
-                            }
                             if (isAodMode(orig)) {
                                 return;
                             }
@@ -1379,7 +1582,17 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 }
                             } catch (Throwable ignored) {
                             }
-                            param.args[0] = settingMode;
+
+                            int resolved = orig;
+                            if (settingMode == 0 && sAutoTargetHz > 0) {
+                                resolved = resolveAutoPreferredMode(orig, param.thisObject);
+                            } else if (isUnlockedHighMode(settingMode)) {
+                                resolved = settingMode;
+                            }
+                            resolved = applyActiveCapToMode(resolved);
+                            if (resolved != orig) {
+                                param.args[0] = Integer.valueOf(resolved);
+                            }
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "getWindowPreferredModeId error: " + t);
                         }
@@ -1448,7 +1661,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 "com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl
             );
 
-            // 6a. onRefreshRateSettingChange(...) -> prevent stale mOverridePeakRefreshRate & keep mCurrentDefaultRateId synced
+            // 6a. onRefreshRateSettingChange(...) -> apply Power Save override, Auto target, and active Thermal/Battery caps
             try {
                 XposedBridge.hookAllMethods(observerCls, "onRefreshRateSettingChange", new XC_MethodHook() {
                     @Override
@@ -1460,43 +1673,44 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             ContentResolver cr = ctx.getContentResolver();
-                            reloadAutoConfig(cr);
+                            reloadPolicyConfigs(cr);
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
                             int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
-                            if (isUnlockedHighMode(rawMode)) {
-                                if (pickMode != rawMode) {
-                                    XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", rawMode);
-                                    pickMode = rawMode;
-                                }
-                                try {
-                                    XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", rawMode);
-                                } catch (Throwable ignored) {
-                                }
+                            int effMode = resolveEffectiveSettingMode(cr, rawMode);
+                            if (pickMode != effMode) {
+                                XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", effMode);
+                                pickMode = effMode;
+                            }
+
+                            int defRateId;
+                            if (effMode == 0) {
+                                defRateId = (sAutoTargetHz > 0) ? hzToRateIndex(sAutoTargetHz) : 1;
                             } else {
-                                // Stepping down to 120 Hz (mode 3), 60 Hz (mode 2), or Auto (mode 0):
-                                // clear mOverridePeakRefreshRate so stock Math.max(mOverridePeakRefreshRate, currentPeakFps)
-                                // can never stay latched at 165/185 Hz!
+                                defRateId = effMode;
+                            }
+                            defRateId = applyActiveCapToMode(defRateId);
+                            try {
+                                XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", defRateId);
+                            } catch (Throwable ignored) {
+                            }
+
+                            if (!isUnlockedHighMode(effMode) || getActiveCapHz() > 0.0f) {
                                 try {
                                     XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
                                 } catch (Throwable ignored) {
                                 }
-                                if (rawMode == 0 && sAutoTargetHz > 0) {
-                                    int autoMode = hzToRateIndex(sAutoTargetHz);
-                                    if (autoMode > 0) {
-                                        try {
-                                            XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", autoMode);
-                                        } catch (Throwable ignored) {
-                                        }
-                                    }
-                                }
                             }
                             sSettingMode = pickMode;
-                            int defRateId = pickMode;
-                            try {
-                                defRateId = XposedHelpers.getIntField(param.thisObject, "mCurrentDefaultRateId");
-                            } catch (Throwable ignored) {
+                            // Re-sync peak/min refresh rate immediately if Power Save or active cap changed effMode
+                            if (effMode != rawMode || getActiveCapHz() > 0.0f) {
+                                try {
+                                    XposedHelpers.callMethod(param.thisObject, "updatePeakRefreshRate");
+                                } catch (Throwable ignored) {
+                                }
                             }
-                            XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " pick=" + pickMode + " defId=" + defRateId + " autoHz=" + sAutoTargetHz);
+                            XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " eff=" + effMode
+                                + " defId=" + defRateId + " auto=" + sAutoTargetHz + " cap=" + getActiveCapHz()
+                                + " ps=" + sPowerSaveActive + "/" + sPowerSaveHz);
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "onRefreshRateSettingChange error: " + t);
                         }
@@ -1519,47 +1733,51 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             ContentResolver cr = ctx.getContentResolver();
+                            reloadPolicyConfigs(cr);
                             int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
-                            if (pickMode == 3 && isUnlockedHighMode(rawMode)) {
-                                XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", rawMode);
+                            int effMode = resolveEffectiveSettingMode(cr, rawMode);
+                            if (pickMode != effMode && (isUnlockedHighMode(effMode) || (sPowerSaveActive && sPowerSaveHz != 0))) {
+                                XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", effMode);
                                 try {
-                                    XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", rawMode);
+                                    int defId = (effMode == 0 && sAutoTargetHz > 0) ? hzToRateIndex(sAutoTargetHz) : effMode;
+                                    XposedHelpers.setIntField(param.thisObject, "mCurrentDefaultRateId", applyActiveCapToMode(defId));
                                 } catch (Throwable ignored) {
                                 }
-                                pickMode = rawMode;
-                                XposedBridge.log(TAG + "Restored clamped mCurrentPickMode 3 -> " + rawMode);
+                                pickMode = effMode;
                             }
                             sSettingMode = pickMode;
                             ensureDdicController(ctx);
                             notifyDdicSettingsChanged("updatePeakRefreshRate");
 
-                            if (isUnlockedHighMode(pickMode)) {
-                                float targetHz = rateIndexToHz(pickMode);
-                                if (targetHz > 0.0f) {
-                                    try {
-                                        XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", targetHz);
-                                    } catch (Throwable ignored) {
-                                    }
-                                    Settings.System.putFloat(cr, "peak_refresh_rate", targetHz);
-                                    Settings.System.putFloat(cr, "min_refresh_rate", targetHz);
-                                    param.setResult(null);
-                                }
-                                if (sHighTempCapHz > 0.0f || sLastRawHighTempStatus > 0) {
-                                    reevaluateHighTempVote("mode_switch_" + pickMode);
-                                }
-                            } else if (pickMode == 3) {
-                                // Explicit 120 Hz: keep peak=120.0f and min=0.0f for full stock LTPO 1-120 Hz + video drop
+                            float capHz = getActiveCapHz();
+                            if (pickMode == 0) {
+                                float maxHz = (float) getMaxDrmHz(ctx);
+                                float peak = (capHz > 0.0f) ? Math.min(capHz, maxHz) : maxHz;
                                 try {
-                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 120.0f);
+                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", capHz > 0.0f ? peak : 0.0f);
                                 } catch (Throwable ignored) {
                                 }
-                                Settings.System.putFloat(cr, "peak_refresh_rate", 120.0f);
+                                Settings.System.putFloat(cr, "peak_refresh_rate", peak);
                                 Settings.System.putFloat(cr, "min_refresh_rate", 0.0f);
                                 param.setResult(null);
-                            } else if (pickMode == 0 || pickMode == 2) {
+                                return;
+                            }
+
+                            float baseHz = rateIndexToHz(pickMode);
+                            if (baseHz > 0.0f) {
+                                float finalHz = (capHz > 0.0f && capHz < baseHz) ? capHz : baseHz;
+                                boolean lockMin = isUnlockedHighMode(hzToRateIndex(Math.round(finalHz)))
+                                    && capHz <= 0.0f
+                                    && (!sPowerSaveActive || sPowerSaveHz == -1);
                                 try {
-                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
+                                    XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", finalHz);
                                 } catch (Throwable ignored) {
+                                }
+                                Settings.System.putFloat(cr, "peak_refresh_rate", finalHz);
+                                Settings.System.putFloat(cr, "min_refresh_rate", lockMin ? finalHz : 0.0f);
+                                param.setResult(null);
+                                if (isUnlockedHighMode(pickMode) && (sHighTempCapHz > 0.0f || sLastRawHighTempStatus > 0)) {
+                                    reevaluateHighTempVote("mode_switch_" + pickMode);
                                 }
                             }
                         } catch (Throwable t) {
@@ -1582,7 +1800,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 ensureDdicController(ctx);
                             }
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
-                            if (!isUnlockedHighMode(pickMode)) {
+                            if (!isUnlockedHighMode(pickMode) || getActiveCapHz() > 0.0f || (sPowerSaveActive && sPowerSaveHz != -1)) {
                                 return;
                             }
                             float targetHz = rateIndexToHz(pickMode);
@@ -1603,7 +1821,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + "Hook resetMinRefreshRate failed: " + t);
             }
 
-            // 8. SettingsObserver constructors -> eager DDIC controller + Auto config init on boot
+            // 8. SettingsObserver constructors -> eager DDIC controller + Policy config init on boot
             XposedBridge.hookAllConstructors(observerCls, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
@@ -1621,7 +1839,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         }
                         Context ctx = (Context) XposedHelpers.getObjectField(param.thisObject, "mContext");
                         if (ctx != null) {
-                            reloadAutoConfig(ctx.getContentResolver());
+                            reloadPolicyConfigs(ctx.getContentResolver());
                             ensureDdicController(ctx);
                         }
                     } catch (Throwable ignored) {
@@ -1674,13 +1892,22 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         try {
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
                             sSettingMode = settingMode;
+                            float activeCap = getActiveCapHz();
                             if (isUnlockedHighMode(settingMode)) {
                                 float capHz = rateIndexToHz(settingMode);
                                 float ht = sHighTempCapHz;
                                 if (ht > 0.0f && ht < capHz) {
-                                    param.setResult(hzToRateIndex(Math.round(ht)));
-                                } else {
-                                    param.setResult(settingMode);
+                                    capHz = ht;
+                                }
+                                if (activeCap > 0.0f && activeCap < capHz) {
+                                    capHz = activeCap;
+                                }
+                                param.setResult(hzToRateIndex(Math.round(capHz)));
+                            } else if (activeCap > 0.0f) {
+                                int baseMode = (settingMode == 0 && sAutoTargetHz > 0) ? hzToRateIndex(sAutoTargetHz) : settingMode;
+                                float baseHz = (baseMode > 0) ? rateIndexToHz(baseMode) : 120.0f;
+                                if (activeCap < baseHz) {
+                                    param.setResult(hzToRateIndex(Math.round(activeCap)));
                                 }
                             }
                         } catch (Throwable t) {
@@ -1745,12 +1972,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 sRefreshRateCore = param.thisObject;
                                 if (vote == null) {
                                     sHighTempCapHz = 0.0f;
-                                    sThermalThrottleLatched = false;
+                                    if (sThermalTriggerC <= 0 || sBatteryTempC < getThermalReleaseC()) {
+                                        sThermalThrottleLatched = false;
+                                    }
                                     return;
                                 }
                                 float origRate = XposedHelpers.getFloatField(vote, "mRefreshRate");
-                                int mode = sSettingMode;
-                                if (!isUnlockedHighMode(mode)) {
+                                // If user selected Stock ColorOS thermal policy (trigger == 0), pass untouched
+                                if (sThermalTriggerC <= 0) {
                                     sHighTempCapHz = origRate;
                                     if (sLastRawHighTempStatus <= 0) {
                                         sLastRawHighTempStatus = 1;
@@ -1758,46 +1987,49 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                     return;
                                 }
                                 float tempC = readLiveBatteryTempC();
-                                // Emergency safety valve >= 50 C -> pass stock thermal vote untouched
-                                if (tempC >= THERMAL_EMERGENCY_C) {
+                                float triggerC = (float) sThermalTriggerC;
+                                float releaseC = getThermalReleaseC();
+                                float emergencyC = getThermalEmergencyC();
+                                // Emergency safety valve -> pass stock thermal vote untouched
+                                if (tempC >= emergencyC) {
                                     sThermalThrottleLatched = true;
                                     sHighTempCapHz = origRate;
                                     return;
                                 }
-                                // Update 45.0 C / 43.5 C hysteresis latch
+                                // Update user-configured trigger / release hysteresis latch
                                 if (tempC > 0.0f) {
-                                    if (tempC >= THERMAL_TRIGGER_C) {
+                                    if (tempC >= triggerC) {
                                         sThermalThrottleLatched = true;
-                                    } else if (tempC < THERMAL_RELEASE_C) {
+                                    } else if (tempC < releaseC) {
                                         sThermalThrottleLatched = false;
                                     }
                                 }
-                                // Below 45.0 C -> suppress premature ColorOS 40-44 C throttle
+                                // Below user trigger threshold -> suppress premature ColorOS thermal throttle
                                 if (tempC > 0.0f && !sThermalThrottleLatched) {
                                     param.args[1] = null;
                                     sHighTempCapHz = 0.0f;
-                                    String key = "sup_" + Math.round(origRate) + "_" + Math.round(tempC);
+                                    String key = "sup_" + Math.round(origRate) + "_" + Math.round(tempC) + "_" + sThermalTriggerC;
                                     if (!key.equals(sLastThermalLogKey)) {
                                         sLastThermalLogKey = key;
-                                        XposedBridge.log(TAG + "Thermal cap suppressed: orig=" + origRate + "Hz at " + tempC + "C (< " + THERMAL_TRIGGER_C + "C)");
+                                        XposedBridge.log(TAG + "Thermal cap suppressed: orig=" + origRate + "Hz at " + tempC + "C (< " + triggerC + "C)");
                                     }
                                     return;
                                 }
-                                // Active thermal throttle (45.0-49.9 C) -> floor at 120 Hz minimum
-                                float flooredHz = Math.max(THERMAL_MIN_HZ, origRate);
-                                if (flooredHz > origRate + 0.5f) {
-                                    int floorModeId = hzToRateIndex(Math.round(flooredHz));
-                                    Object flooredVote = XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Integer.valueOf(floorModeId));
-                                    if (flooredVote != null) {
-                                        param.args[1] = flooredVote;
-                                        String key = "flr_" + Math.round(origRate) + "_" + Math.round(flooredHz) + "_" + Math.round(tempC);
+                                // Active custom thermal throttle -> apply exact user-configured target cap Hz
+                                float targetCapHz = (float) sThermalCapHz;
+                                if (Math.abs(targetCapHz - origRate) > 0.5f) {
+                                    int capModeId = hzToRateIndex(Math.round(targetCapHz));
+                                    Object capVote = XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Integer.valueOf(capModeId));
+                                    if (capVote != null) {
+                                        param.args[1] = capVote;
+                                        String key = "cap_" + Math.round(origRate) + "_" + Math.round(targetCapHz) + "_" + Math.round(tempC);
                                         if (!key.equals(sLastThermalLogKey)) {
                                             sLastThermalLogKey = key;
-                                            XposedBridge.log(TAG + "Thermal cap floored: orig=" + origRate + "Hz -> " + flooredHz + "Hz at " + tempC + "C");
+                                            XposedBridge.log(TAG + "Thermal cap applied: orig=" + origRate + "Hz -> " + targetCapHz + "Hz at " + tempC + "C");
                                         }
                                     }
                                 }
-                                sHighTempCapHz = flooredHz;
+                                sHighTempCapHz = targetCapHz;
                                 return;
                             }
 
@@ -1810,11 +2042,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             int mode = sSettingMode;
-                            if (!isUnlockedHighMode(mode)) {
-                                return;
-                            }
-                            float targetHz = rateIndexToHz(mode);
-                            if (targetHz <= 0.0f) {
+                            float activeCap = getActiveCapHz();
+                            float targetHz = isUnlockedHighMode(mode) ? rateIndexToHz(mode) : 0.0f;
+                            if (targetHz <= 0.0f && activeCap <= 0.0f) {
                                 return;
                             }
 
@@ -1833,11 +2063,20 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             }
                             sHighTempCapHz = highTempHz;
 
-                            float effectiveCapHz = (highTempHz > 0.0f && highTempHz < targetHz) ? highTempHz : targetHz;
+                            float effectiveCapHz = targetHz > 0.0f ? targetHz : 999.0f;
+                            if (highTempHz > 0.0f && highTempHz < effectiveCapHz) {
+                                effectiveCapHz = highTempHz;
+                            }
+                            if (activeCap > 0.0f && activeCap < effectiveCapHz) {
+                                effectiveCapHz = activeCap;
+                            }
+                            if (effectiveCapHz >= 900.0f) {
+                                return;
+                            }
                             float curRate = XposedHelpers.getFloatField(vote, "mRefreshRate");
-                            boolean shouldUpgrade = (curRate > 60.5f && curRate + 0.5f < effectiveCapHz);
-                            boolean shouldClampToThermal = (highTempHz > 0.0f && curRate - 0.5f > effectiveCapHz);
-                            if (shouldUpgrade || shouldClampToThermal) {
+                            boolean shouldUpgrade = (targetHz > 0.0f && curRate > 60.5f && curRate + 0.5f < effectiveCapHz);
+                            boolean shouldClamp = ((highTempHz > 0.0f || activeCap > 0.0f) && curRate - 0.5f > effectiveCapHz);
+                            if (shouldUpgrade || shouldClamp) {
                                 String reqSrc = (String) XposedHelpers.getObjectField(vote, "mRequestSource");
                                 int capModeId = hzToRateIndex(Math.round(effectiveCapHz));
                                 Object adjusted = (reqSrc != null)
@@ -1861,7 +2100,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.4)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.5)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
