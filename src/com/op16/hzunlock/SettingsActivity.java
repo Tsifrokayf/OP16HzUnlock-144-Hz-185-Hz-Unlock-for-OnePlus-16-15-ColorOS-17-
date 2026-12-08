@@ -2,8 +2,10 @@ package com.op16.hzunlock;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.StatusBarManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -12,6 +14,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -38,8 +41,10 @@ import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class SettingsActivity extends Activity {
     private static final int BG_PAGE = 0xFF0B0E14;
@@ -69,8 +74,14 @@ public class SettingsActivity extends Activity {
 
     private final List<Button> mQuickRateButtons = new ArrayList<>();
     private final List<Integer> mQuickRateValues = new ArrayList<>();
+    private final List<Button> mQsModeButtons = new ArrayList<>();
+    private final List<Integer> mQsModeValues = new ArrayList<>();
+    private final List<Button> mQsCycleButtons = new ArrayList<>();
+    private final List<Integer> mQsCycleValues = new ArrayList<>();
     private TextView mTvQuickRateState;
     private int mQuickRateHz = 0;
+    private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
+    private Set<Integer> mQsCycleSet = new HashSet<>();
 
     private final List<Button> mAutoChipButtons = new ArrayList<>();
     private final List<Integer> mAutoChipValues = new ArrayList<>();
@@ -577,7 +588,91 @@ public class SettingsActivity extends Activity {
         slp.topMargin = dp(8);
         mTvQuickRateState.setLayoutParams(slp);
         card.addView(mTvQuickRateState);
+
+        // Quick Settings Tile section (status bar shade shortcut)
+        card.addView(makeSectionLabel("Плитка «Частота Гц» в шторке (тап — смена, удержание — окно выбора):", 10));
+        int[] qsVals = new int[]{RefreshRateTileService.TAP_MODE_CYCLE, RefreshRateTileService.TAP_MODE_PICKER};
+        String[] qsLbls = new String[]{"Цикл по тапу", "Окно по тапу"};
+        addChipGrid(card, qsVals, qsLbls, 2, mQsModeButtons, mQsModeValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                mQsTapMode = val;
+                RefreshRateTileService.setTapMode(SettingsActivity.this, val);
+                renderQuickRateUi();
+                Toast.makeText(
+                    SettingsActivity.this,
+                    val == RefreshRateTileService.TAP_MODE_CYCLE
+                        ? "Плитка: смена частоты по тапу, выбор по удержанию"
+                        : "Плитка: всплывающее окно выбора по тапу",
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        });
+
+        card.addView(makeSectionLabel("Частоты в цикле при тапе по плитке (минимум 2):", 8));
+        addChipGrid(card, vals, lbls, perRow, mQsCycleButtons, mQsCycleValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                Integer key = Integer.valueOf(val);
+                if (mQsCycleSet.contains(key)) {
+                    if (mQsCycleSet.size() <= 2) {
+                        Toast.makeText(SettingsActivity.this, "В цикле должно остаться минимум 2 режима", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    mQsCycleSet.remove(key);
+                } else {
+                    mQsCycleSet.add(key);
+                }
+                RefreshRateTileService.saveSelectedCycleSet(SettingsActivity.this, mQsCycleSet);
+                renderQuickRateUi();
+            }
+        });
+
+        Button btnAddTile = makeButton("📌 Добавить плитку «Частота Гц» в шторку", BTN_DARK);
+        btnAddTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                requestAddQsTile();
+            }
+        });
+        card.addView(btnAddTile);
         return card;
+    }
+
+    private void requestAddQsTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                StatusBarManager sbm = (StatusBarManager) getSystemService(Context.STATUS_BAR_SERVICE);
+                if (sbm != null) {
+                    sbm.requestAddTileService(
+                        new ComponentName(this, RefreshRateTileService.class),
+                        getString(R.string.qs_tile_label),
+                        Icon.createWithResource(this, R.drawable.ic_qs_hz),
+                        getMainExecutor(),
+                        new java.util.function.Consumer<Integer>() {
+                            @Override
+                            public void accept(Integer result) {
+                                int r = (result != null) ? result.intValue() : -1;
+                                if (r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) {
+                                    Toast.makeText(SettingsActivity.this, "✓ Плитка «Частота Гц» добавлена в шторку!", Toast.LENGTH_SHORT).show();
+                                    RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
+                                } else if (r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
+                                    Toast.makeText(SettingsActivity.this, "Плитка «Частота Гц» уже есть в шторке", Toast.LENGTH_SHORT).show();
+                                    RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
+                                } else if (r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED) {
+                                    Toast.makeText(SettingsActivity.this, "Добавление отменено — плитку можно добавить вручную в редакторе шторки", Toast.LENGTH_SHORT).show();
+                                } else {
+                                    Toast.makeText(SettingsActivity.this, "Откройте шторку → Изменить плитки → добавьте «Частота Гц»", Toast.LENGTH_LONG).show();
+                                }
+                            }
+                        }
+                    );
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Toast.makeText(this, "Откройте шторку → Изменить плитки → перетащите «Частота Гц»", Toast.LENGTH_LONG).show();
     }
 
     private void renderQuickRateUi() {
@@ -590,6 +685,20 @@ public class SettingsActivity extends Activity {
             Button b = mQuickRateButtons.get(i);
             b.setBackground(roundedBox(bg, border, 9));
             b.setTextColor(sel ? Color.WHITE : (isOc ? 0xFFFCA5A5 : TEXT_MAIN));
+        }
+        styleChips(mQsModeButtons, mQsModeValues, mQsTapMode, true, ACCENT_BLUE, 0xFF60A5FA);
+        boolean cycleActive = (mQsTapMode == RefreshRateTileService.TAP_MODE_CYCLE);
+        for (int i = 0; i < mQsCycleButtons.size(); i++) {
+            int val = mQsCycleValues.get(i).intValue();
+            boolean inCycle = mQsCycleSet.contains(Integer.valueOf(val));
+            boolean isOc = (val == 200);
+            int bg = inCycle ? (isOc ? ACCENT_RED : ACCENT_GREEN) : BTN_DARK;
+            int border = inCycle ? (isOc ? 0xFFFB7185 : 0xFF4ADE80) : BORDER_CARD;
+            Button b = mQsCycleButtons.get(i);
+            b.setEnabled(cycleActive);
+            b.setAlpha(cycleActive ? 1.0f : 0.42f);
+            b.setBackground(roundedBox(bg, border, 9));
+            b.setTextColor(inCycle ? Color.WHITE : TEXT_MUTED);
         }
         if (mTvQuickRateState != null) {
             if (mQuickRateHz == 200) {
@@ -611,32 +720,13 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private int rateHzToColorOsMode(int hz) {
-        switch (hz) {
-            case 0: return 0;
-            case 60: return 2;
-            case 90: return 1;
-            case 120: return 3;
-            case 144: return 4;
-            case 165: return 7;
-            case 185: return 8;
-            case 200: return 8;
-            default: return 3;
-        }
-    }
-
     private void applyQuickRateSetting(final int hz) {
         mQuickRateHz = hz;
         renderQuickRateUi();
-        final int mode = rateHzToColorOsMode(hz);
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String cmd = (hz >= 120)
-                    ? ("settings put --user 0 secure choice_mode_rate " + hz
-                        + " && settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode)
-                    : ("settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
-                final boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
+                final boolean ok = RefreshRateTileService.applyRateSync(SettingsActivity.this, hz);
                 if (ok) {
                     try {
                         Thread.sleep(200L);
@@ -651,6 +741,7 @@ public class SettingsActivity extends Activity {
                                 ? "Выбран режим «Автовыбор»"
                                 : (hz == 200 ? "Включён разгон DDIC 200 Гц (199.7 Гц)" : ("Включена частота " + hz + " Гц"));
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
                             refreshDeviceInfo();
                         } else {
                             syncAllPolicyUiFromSettings();
@@ -795,6 +886,8 @@ public class SettingsActivity extends Activity {
 
     private void syncAllPolicyUiFromSettings() {
         syncAutoModeUiFromSettings();
+        mQsTapMode = RefreshRateTileService.getTapMode(this);
+        mQsCycleSet = new HashSet<>(RefreshRateTileService.getSelectedCycleSet(this));
         try {
             int mode = Settings.Secure.getInt(getContentResolver(), "oplus_customize_screen_refresh_rate", 0);
             int choice = Settings.Secure.getInt(getContentResolver(), "choice_mode_rate", 165);

@@ -11,7 +11,7 @@ BT="$SDK/build-tools/37.0.0"
 ANDROID_JAR="$SDK/platforms/android-35/android.jar"
 OUT="$DIR/build"
 KEYSTORE="/Users/tsifrokayf/Desktop/OnePlus16/HzFixer/hzfix.jks"
-FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.6.apk"
+FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.7.apk"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/res_flat" "$OUT/gen" "$OUT/stub_classes" "$OUT/classes" "$OUT/dex"
@@ -30,10 +30,11 @@ javac --release 11 -d "$OUT/stub_classes" \
   -o "$OUT/unsigned_unaligned.apk" \
   "$OUT/res_flat/res.zip"
 
-# 3. Compile module sources against Android + Xposed stubs
+# 3. Compile module sources + generated R.java against Android + Xposed stubs
 javac --release 11 \
   -classpath "$ANDROID_JAR:$OUT/stub_classes" \
   -d "$OUT/classes" \
+  $(find "$OUT/gen" -name '*.java') \
   "$DIR/src/com/op16/hzunlock/"*.java
 
 # 4. DEX only module classes
