@@ -394,6 +394,8 @@ public class SettingsActivity extends Activity {
                         + "echo -n 'min_fps='; cat /sys/kernel/oplus_display/min_fps 2>/dev/null; echo; "
                         + "echo '[HWC/Selector]'; "
                         + "dumpsys display 2>/dev/null | grep -E 'HwcConfigIndex|OPlusRefreshRateSelector|mActiveMode|minRefreshRate|peakRefreshRate' | head -n 20; "
+                        + "echo '[RefreshRate Votes]'; "
+                        + "dumpsys window refresh 2>/dev/null | grep -iE 'Vote|HighTemp|PickMode|SettingMode|Current|Policy|Rate' | head -n 25; "
                         + "echo '[SurfaceFlinger]'; "
                         + "dumpsys SurfaceFlinger 2>/dev/null | grep -E 'activeMode=|renderRate=|DisplayMode' | head -n 10; "
                         + "echo '[DT Timings]'; "

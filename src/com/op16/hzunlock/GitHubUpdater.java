@@ -180,9 +180,9 @@ public final class GitHubUpdater {
     public static String getLocalVersionName(Context ctx) {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-            return (pi.versionName != null) ? pi.versionName : "2.1";
+            return (pi.versionName != null) ? pi.versionName : "2.2";
         } catch (Throwable ignored) {
-            return "2.1";
+            return "2.2";
         }
     }
 
@@ -191,7 +191,7 @@ public final class GitHubUpdater {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             return (int) pi.getLongVersionCode();
         } catch (Throwable ignored) {
-            return 10;
+            return 11;
         }
     }
 
