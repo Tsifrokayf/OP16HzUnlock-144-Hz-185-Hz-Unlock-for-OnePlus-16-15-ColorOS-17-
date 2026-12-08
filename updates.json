@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.8",
-  "versionCode": 17,
+  "version": "2.9",
+  "versionCode": 18,
   "updated_at": "2026-12-09",
-  "file": "OP16HzUnlock-2.8.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.8/OP16HzUnlock-2.8.apk",
-  "changelog": "Фикс плавности 200 Гц на OnePlus 16 (AA688): встроен системлесс RAM-патчер SurfaceFlinger VSyncPredictor (без прошивки разделов и перезагрузки, автозапуск через KSU service.d). Полностью убирает микроподёргивания при медленном скролле и 7-кадровую пилу 5.01 ↔ 5.39 мс — теперь ровные 199.7 Гц (5.01 мс ±0.00 мс, 0 пропусков, 0 сбросов VSyncPredictor) и мгновенное самосхождение при переходах 200 ↔ 185 Гц и после пробуждения экрана. Добавлен тумблер в интерфейсе и предупреждение в диагностике, если в LSPosed/Vector не отмечена «Система Android»."
+  "file": "OP16HzUnlock-2.9.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.9/OP16HzUnlock-2.9.apk",
+  "changelog": "Добавлен системлесс-патч «LTPO 165 → 1 Гц (ADFR XML)» для OnePlus 15: аккуратно снимает ограничение 33 Гц в multimedia_display_adfr2minfps_config.xml через post-fs-data.d с автодетектом числа уровней яркости (6/8/10 значений, для OnePlus 15: 1 1 33 1 165 1 165 11 165 11). На OnePlus 16 автоматически определяет, что 1 Гц уже включён с завода, и ничего лишнего не монтирует. В копируемый дамп добавлен раздел [ADFR XML]. Также включает RAM-фикс плавности 200 Гц (±0.00 мс) из v2.8."
 }

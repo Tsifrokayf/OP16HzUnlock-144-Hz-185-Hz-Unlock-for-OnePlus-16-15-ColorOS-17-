@@ -83,6 +83,10 @@ public class SettingsActivity extends Activity {
     private TextView mTvSfVsyncStatus;
     private boolean mUpdatingSfFixUi = false;
     private boolean mSfFixBusy = false;
+    private Switch mSwLtpo165;
+    private TextView mTvLtpo165Status;
+    private boolean mUpdatingLtpo165Ui = false;
+    private boolean mLtpo165Busy = false;
     private int mQuickRateHz = 0;
     private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
     private Set<Integer> mQsCycleSet = new HashSet<>();
@@ -145,6 +149,9 @@ public class SettingsActivity extends Activity {
         refreshDeviceInfo();
         if (mHas200HzUi) {
             refreshSfVsyncStatus(true);
+        }
+        if (mTvLtpo165Status != null) {
+            refreshLtpo165Status();
         }
     }
 
@@ -661,6 +668,69 @@ public class SettingsActivity extends Activity {
             card.addView(fixBox);
         }
 
+        if (getMaxSupportedDrmHz() >= 165) {
+            LinearLayout ltpoBox = new LinearLayout(this);
+            ltpoBox.setOrientation(LinearLayout.VERTICAL);
+            ltpoBox.setBackground(roundedBox(0xFF0E1420, BORDER_CARD, 10));
+            ltpoBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            llp.topMargin = dp(10);
+            ltpoBox.setLayoutParams(llp);
+
+            LinearLayout ltpoRow = new LinearLayout(this);
+            ltpoRow.setOrientation(LinearLayout.HORIZONTAL);
+            ltpoRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView ltpoTitle = new TextView(this);
+            ltpoTitle.setText("🔋 LTPO 165 → 1 Гц (ADFR XML)");
+            ltpoTitle.setTextColor(TEXT_MAIN);
+            ltpoTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            ltpoTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            ltpoTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            mSwLtpo165 = new Switch(this);
+            mSwLtpo165.setEnabled(false);
+            mSwLtpo165.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    if (mUpdatingLtpo165Ui) {
+                        return;
+                    }
+                    toggleLtpo165(isChecked);
+                }
+            });
+
+            ltpoRow.addView(ltpoTitle);
+            ltpoRow.addView(mSwLtpo165);
+            ltpoBox.addView(ltpoRow);
+
+            mTvLtpo165Status = new TextView(this);
+            mTvLtpo165Status.setText("Проверяю таблицу ADFR 165 Гц...");
+            mTvLtpo165Status.setTextColor(TEXT_MUTED);
+            mTvLtpo165Status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            stLp.topMargin = dp(4);
+            mTvLtpo165Status.setLayoutParams(stLp);
+            ltpoBox.addView(mTvLtpo165Status);
+
+            TextView ltpoDesc = new TextView(this);
+            ltpoDesc.setText("Для OnePlus 15: разрешает аппаратному LTPO опускать частоту в режиме 165 Гц до 1 Гц (вместо 33 Гц) через безопасный post-fs-data.d патч XML. Требуется перезагрузка.");
+            ltpoDesc.setTextColor(TEXT_MUTED);
+            ltpoDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            dlp.topMargin = dp(4);
+            ltpoDesc.setLayoutParams(dlp);
+            ltpoBox.addView(ltpoDesc);
+
+            card.addView(ltpoBox);
+        }
+
         // Quick Settings Tile section (status bar shade shortcut)
         card.addView(makeSectionLabel("Плитка «Частота Гц» в шторке (тап — смена, удержание — окно выбора):", 10));
         int[] qsVals = new int[]{RefreshRateTileService.TAP_MODE_CYCLE, RefreshRateTileService.TAP_MODE_PICKER};
@@ -953,6 +1023,148 @@ public class SettingsActivity extends Activity {
                 });
             }
         }, "OP16SfToggle").start();
+    }
+
+    private void renderLtpo165Status(Ltpo165Patcher.Status st) {
+        if (mTvLtpo165Status == null || st == null) {
+            return;
+        }
+        mUpdatingLtpo165Ui = true;
+        try {
+            switch (st.state) {
+                case STOCK_ALREADY_1HZ:
+                    mTvLtpo165Status.setTextColor(0xFF86EFAC);
+                    mTvLtpo165Status.setText("✓ Уже включено с завода (" + st.currentValue + " · до 1 Гц)");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(true);
+                        mSwLtpo165.setEnabled(false);
+                        mSwLtpo165.setAlpha(0.55f);
+                    }
+                    break;
+                case ACTIVE_MOUNTED:
+                    mTvLtpo165Status.setTextColor(0xFF86EFAC);
+                    mTvLtpo165Status.setText("✓ АКТИВЕН (" + st.currentValue + " · смонтирован)");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(true);
+                        mSwLtpo165.setEnabled(true);
+                        mSwLtpo165.setAlpha(1.0f);
+                    }
+                    break;
+                case INSTALLED_NEED_REBOOT:
+                    mTvLtpo165Status.setTextColor(0xFFFDE047);
+                    mTvLtpo165Status.setText("✓ Патч установлен (" + st.targetValue + ") — перезагрузите устройство");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(true);
+                        mSwLtpo165.setEnabled(true);
+                        mSwLtpo165.setAlpha(1.0f);
+                    }
+                    break;
+                case STOCK_CAPPED:
+                    mTvLtpo165Status.setTextColor(TEXT_MUTED);
+                    mTvLtpo165Status.setText("Выкл · сток: [" + st.currentValue + "] → можно открыть до 1 Гц");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(false);
+                        mSwLtpo165.setEnabled(true);
+                        mSwLtpo165.setAlpha(1.0f);
+                    }
+                    break;
+                case NO_ROOT:
+                    mTvLtpo165Status.setTextColor(0xFFFCA5A5);
+                    mTvLtpo165Status.setText("Нужен Root (su) для проверки/патча ADFR XML");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(false);
+                        mSwLtpo165.setEnabled(false);
+                        mSwLtpo165.setAlpha(0.45f);
+                    }
+                    break;
+                case UNSUPPORTED:
+                    mTvLtpo165Status.setTextColor(TEXT_MUTED);
+                    mTvLtpo165Status.setText("Не применимо для этой прошивки (" + st.detail + ")");
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setChecked(false);
+                        mSwLtpo165.setEnabled(false);
+                        mSwLtpo165.setAlpha(0.45f);
+                    }
+                    break;
+                default:
+                    mTvLtpo165Status.setTextColor(0xFFFCA5A5);
+                    mTvLtpo165Status.setText("Ошибка ADFR XML: " + st.detail);
+                    if (mSwLtpo165 != null) {
+                        mSwLtpo165.setEnabled(true);
+                        mSwLtpo165.setAlpha(1.0f);
+                    }
+                    break;
+            }
+        } finally {
+            mUpdatingLtpo165Ui = false;
+        }
+    }
+
+    private void refreshLtpo165Status() {
+        if (mTvLtpo165Status == null || mLtpo165Busy) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Ltpo165Patcher.Status st = Ltpo165Patcher.queryStatus();
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        renderLtpo165Status(st);
+                    }
+                });
+            }
+        }, "OP16LtpoStatus").start();
+    }
+
+    private void toggleLtpo165(final boolean enable) {
+        if (mLtpo165Busy) {
+            return;
+        }
+        mLtpo165Busy = true;
+        if (mSwLtpo165 != null) {
+            mSwLtpo165.setEnabled(false);
+        }
+        if (mTvLtpo165Status != null) {
+            mTvLtpo165Status.setTextColor(0xFF93C5FD);
+            mTvLtpo165Status.setText(enable ? "Устанавливаю post-fs-data.d патч ADFR XML..." : "Удаляю патч ADFR XML...");
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Ltpo165Patcher.Status st = enable
+                    ? Ltpo165Patcher.enablePatch(SettingsActivity.this)
+                    : Ltpo165Patcher.disablePatch();
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        mLtpo165Busy = false;
+                        renderLtpo165Status(st);
+                        if (enable && st.isEnabledOrPending()) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ Патч LTPO 165 → 1 Гц установлен! Перезагрузите телефон для активации.",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        } else if (!enable && (st.state == Ltpo165Patcher.State.STOCK_CAPPED || st.state == Ltpo165Patcher.State.STOCK_ALREADY_1HZ)) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ Патч LTPO 165 → 1 Гц удалён (сток вернётся после перезагрузки)",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                        } else if (enable && st.state != Ltpo165Patcher.State.STOCK_ALREADY_1HZ) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Не удалось установить патч ADFR XML: " + st.detail,
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                        refreshDeviceInfo();
+                    }
+                });
+            }
+        }, "OP16LtpoToggle").start();
     }
 
     private LinearLayout buildThermalCard() {
@@ -1678,6 +1890,16 @@ public class SettingsActivity extends Activity {
                     sb.append(sfRes.state.name());
                 }
             }
+            Ltpo165Patcher.Status ltpoSt = Ltpo165Patcher.queryStatus();
+            if (ltpoSt.state == Ltpo165Patcher.State.STOCK_ALREADY_1HZ) {
+                sb.append("\nLTPO 165 Гц: 1 Гц с завода (").append(ltpoSt.currentValue).append(")");
+            } else if (ltpoSt.state == Ltpo165Patcher.State.ACTIVE_MOUNTED) {
+                sb.append("\nLTPO 165 Гц: АКТИВЕН до 1 Гц (").append(ltpoSt.currentValue).append(")");
+            } else if (ltpoSt.state == Ltpo165Patcher.State.INSTALLED_NEED_REBOOT) {
+                sb.append("\nLTPO 165 Гц: установлен (нужен ребут)");
+            } else if (ltpoSt.state == Ltpo165Patcher.State.STOCK_CAPPED) {
+                sb.append("\nLTPO 165 Гц: сток ограничен (").append(ltpoSt.currentValue).append(")");
+            }
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");
         }
@@ -1708,6 +1930,9 @@ public class SettingsActivity extends Activity {
                         + "echo '[SurfaceFlinger]'; "
                         + "dumpsys SurfaceFlinger 2>/dev/null | grep -E 'activeMode=|renderRate=' | head -n 4; "
                         + "dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -E 'hwVsyncState=|mDisplayModePtr=|For ideal period' | head -n 10; "
+                        + "echo '[ADFR XML]'; "
+                        + "grep -q ' " + Ltpo165Patcher.TARGET_XML + " ' /proc/mounts 2>/dev/null && echo 'mounted=1' || echo 'mounted=0'; "
+                        + "grep -E '<(reserve_mode|panelnit_level|minfps120_level|reserve_panelnit_level|reserve_minfps_level1)>' " + Ltpo165Patcher.TARGET_XML + " 2>/dev/null; "
                         + "echo '[DT ADFR Timings]'; "
                         + "for t in /sys/firmware/devicetree/base/soc/qcom,mdss_mdp*/*panel*/qcom,mdss-dsi-display-timings/timing* /proc/device-tree/soc/qcom,mdss_mdp*/*panel*/qcom,mdss-dsi-display-timings/timing*; do "
                         + "  [ -d \"$t\" ] || continue; "
