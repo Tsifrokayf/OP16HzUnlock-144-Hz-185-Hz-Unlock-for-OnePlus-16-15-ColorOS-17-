@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OP15/16 Hz Unlock</string>
-    <string name="xposed_desc">Универсальный анлок 144/165/185/195+ Гц (и 200 Гц DDIC OC на OP16) для OnePlus 15 и OnePlus 16 (ColorOS 16/17)</string>
+    <string name="xposed_desc">Универсальный анлок 144/165/185/195+ Гц (и 200 Гц DDIC OC на OP16) для OnePlus 15/16 + автообновление с GitHub</string>
     <string-array name="xposed_scope">
         <item>system</item>
         <item>com.android.settings</item>

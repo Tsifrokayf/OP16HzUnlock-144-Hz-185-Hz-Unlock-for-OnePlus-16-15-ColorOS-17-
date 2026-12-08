@@ -2,12 +2,16 @@
 
 **English** | [Русский](README.ru.md)
 
-Lightweight, open-source, fully systemless **LSPosed / Vector** module (~28 KB) that unlocks high refresh rates globally across **OnePlus 15** and **OnePlus 16** running **ColorOS 16 / 17**, integrates all detected modes directly into stock ColorOS Display Settings, fixes OLED brightness flicker on transitions, raises the thermal refresh-rate threshold, and adds a **systemless 200 Hz (199.7 Hz) DDIC overclock** for OnePlus 16 (`AA688` panel) without unlocking the bootloader or patching `dtbo`.
+Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) that unlocks high refresh rates globally across **OnePlus 15** and **OnePlus 16** running **ColorOS 16 / 17**, integrates all detected modes directly into stock ColorOS Display Settings, fixes OLED brightness flicker on transitions, raises the thermal refresh-rate threshold, adds a **systemless 200 Hz (199.7 Hz) DDIC overclock** for OnePlus 16 (`AA688` panel) without unlocking the bootloader or patching `dtbo`, and includes a **built-in GitHub auto-updater & panel diagnostics UI** accessible right from LSPosed / Vector Manager.
 
 ---
 
 ## Features
 
+- **Built-in GitHub auto-updater & Settings UI (v2.1)** — open directly via the settings button in **LSPosed / Vector Manager** (no launcher icon clutter, zero network code in `system_server`):
+  - Daily & post-boot update checks directly against this repository's [`updates.json`](updates.json) & GitHub Releases API, with Android notifications + changelog.
+  - One-tap download & install via `su` (or standard Android `PackageInstaller` without granting Root to the module) + safe **`ksud soft-reboot`** button.
+  - Live display diagnostics + **"Copy panel dump (OP15/OP16)"** button for easy troubleshooting and DT timing collection.
 - **Universal OnePlus 15 & OnePlus 16 support (v2.0)** — dynamically reads all hardware/DRM modes from `Display.getSupportedModes()` and resolves `rateId ↔ Hz` via `OplusRefreshRateUtils` (no hardcoded IDs or fake modes):
   - **Stock OnePlus 15 (`165 Hz`):** unlocks **120 / 144 / 165 Hz** globally across all apps (supports both ColorOS 16/17 dropdown UI and ColorOS 16 builds without the sub-dropdown).
   - **Overclocked OnePlus 15 (DTBO `185 Hz` / `195 Hz` / any custom `>165 Hz`):** automatically detects custom DTBO modes from `Display.getSupportedModes()`, registers them inside `OplusRefreshRateUtils` (`185 → id 8`, custom rates like `195 Hz → id 9+`, safe `getSettingModeIndex → 4`), exposes them directly in ColorOS Settings, and unlocks them system-wide.
@@ -44,7 +48,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~28 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.0.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.1.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable **exactly 2 targets** in Scope:
    - **System Framework** (`system`)
