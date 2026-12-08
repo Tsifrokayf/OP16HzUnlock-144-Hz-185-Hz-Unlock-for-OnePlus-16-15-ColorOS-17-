@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -51,6 +52,9 @@ public class SettingsActivity extends Activity {
     private static final int ACCENT_BLUE = 0xFF2563EB;
     private static final int BTN_DARK = 0xFF1E293B;
 
+    private static final String PREFS_NAME = "op16hz_prefs";
+    private static final String PREF_PANEL_IS_AA688 = "panel_is_aa688";
+
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private TextView mTvStatus;
     private TextView mTvUpdateState;
@@ -61,6 +65,12 @@ public class SettingsActivity extends Activity {
     private Button mBtnReboot;
     private GitHubUpdater.UpdateResult mLatestResult = null;
     private boolean mBusy = false;
+    private boolean mHas200HzUi = false;
+
+    private final List<Button> mQuickRateButtons = new ArrayList<>();
+    private final List<Integer> mQuickRateValues = new ArrayList<>();
+    private TextView mTvQuickRateState;
+    private int mQuickRateHz = 0;
 
     private final List<Button> mAutoChipButtons = new ArrayList<>();
     private final List<Integer> mAutoChipValues = new ArrayList<>();
@@ -216,6 +226,11 @@ public class SettingsActivity extends Activity {
         slp.bottomMargin = dp(16);
         sub.setLayoutParams(slp);
         root.addView(sub);
+
+        mHas200HzUi = isOp16200HzCapable();
+
+        // Card 0: Quick Screen Refresh Rate Selector (including 200 Hz DDIC OC on OP16 AA688)
+        root.addView(buildQuickRateCard());
 
         // Card 1: Manual Auto-Mode ("Автовыбор") Behavior Control (instant, no reboot)
         root.addView(buildAutoModeCard());
@@ -480,6 +495,173 @@ public class SettingsActivity extends Activity {
         return maxHz;
     }
 
+    private boolean isOp16200HzCapable() {
+        try {
+            SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            if (sp.contains(PREF_PANEL_IS_AA688)) {
+                return sp.getBoolean(PREF_PANEL_IS_AA688, false);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (getMaxSupportedDrmHz() < 185) {
+            return false;
+        }
+        String model = (Build.MODEL != null) ? Build.MODEL : "";
+        String device = (Build.DEVICE != null) ? Build.DEVICE : "";
+        return "PYB110".equalsIgnoreCase(model) || "OP64E1L1".equalsIgnoreCase(device);
+    }
+
+    private LinearLayout buildQuickRateCard() {
+        boolean has200 = mHas200HzUi;
+        LinearLayout card = makeCard(
+            has200 ? "🚀 Частота экрана (до 200 Гц OC)" : "🚀 Быстрый выбор частоты экрана"
+        );
+
+        card.addView(makeSectionLabel(
+            has200
+                ? "Мгновенное переключение без захода в Настройки · 200 Гц = DDIC-разгон 199.7 Гц (OP16 AA688):"
+                : "Мгновенное переключение режима экрана без перезагрузки:",
+            0
+        ));
+
+        List<Integer> opts = new ArrayList<>();
+        opts.add(Integer.valueOf(0));
+        opts.add(Integer.valueOf(60));
+        opts.add(Integer.valueOf(90));
+        try {
+            DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            Display d = (dm != null) ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            if (d != null) {
+                List<Integer> hw = new ArrayList<>();
+                for (Display.Mode m : d.getSupportedModes()) {
+                    int hz = Math.round(m.getRefreshRate());
+                    if (hz >= 115 && !hw.contains(Integer.valueOf(hz))) {
+                        hw.add(Integer.valueOf(hz));
+                    }
+                }
+                Collections.sort(hw);
+                opts.addAll(hw);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (opts.size() <= 3) {
+            opts.add(Integer.valueOf(120));
+            opts.add(Integer.valueOf(144));
+            opts.add(Integer.valueOf(165));
+        }
+        if (has200 && !opts.contains(Integer.valueOf(200))) {
+            opts.add(Integer.valueOf(200));
+        }
+
+        int[] vals = new int[opts.size()];
+        String[] lbls = new String[opts.size()];
+        for (int i = 0; i < opts.size(); i++) {
+            int v = opts.get(i).intValue();
+            vals[i] = v;
+            lbls[i] = (v == 0) ? "Авто" : (v + " Гц");
+        }
+        int perRow = (vals.length == 6 || vals.length == 9) ? 3 : 4;
+        addChipGrid(card, vals, lbls, perRow, mQuickRateButtons, mQuickRateValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyQuickRateSetting(val);
+            }
+        });
+
+        mTvQuickRateState = new TextView(this);
+        mTvQuickRateState.setTextColor(TEXT_MUTED);
+        mTvQuickRateState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        slp.topMargin = dp(8);
+        mTvQuickRateState.setLayoutParams(slp);
+        card.addView(mTvQuickRateState);
+        return card;
+    }
+
+    private void renderQuickRateUi() {
+        for (int i = 0; i < mQuickRateButtons.size(); i++) {
+            int val = mQuickRateValues.get(i).intValue();
+            boolean sel = (val == mQuickRateHz);
+            boolean isOc = (val == 200);
+            int bg = sel ? (isOc ? ACCENT_RED : ACCENT_BLUE) : BTN_DARK;
+            int border = sel ? (isOc ? 0xFFFB7185 : 0xFF60A5FA) : (isOc ? 0xFF7F1D1D : BORDER_CARD);
+            Button b = mQuickRateButtons.get(i);
+            b.setBackground(roundedBox(bg, border, 9));
+            b.setTextColor(sel ? Color.WHITE : (isOc ? 0xFFFCA5A5 : TEXT_MAIN));
+        }
+        if (mTvQuickRateState != null) {
+            if (mQuickRateHz == 200) {
+                mTvQuickRateState.setTextColor(0xFFFCA5A5);
+                mTvQuickRateState.setText("Активен разгон DDIC 200 Гц (199.7 Гц · панель OP16 AA688 · база DRM 185 Гц).");
+            } else if (mQuickRateHz == 0) {
+                mTvQuickRateState.setTextColor(0xFF86EFAC);
+                mTvQuickRateState.setText("Активен «Автовыбор» (настраивается карточкой ниже · LTPO 1 Гц).");
+            } else if (mQuickRateHz == 120) {
+                mTvQuickRateState.setTextColor(0xFF93C5FD);
+                mTvQuickRateState.setText("Активно 120 Гц (штатный режим + полный LTPO 1–120 Гц).");
+            } else if (mQuickRateHz == 60 || mQuickRateHz == 90) {
+                mTvQuickRateState.setTextColor(TEXT_MUTED);
+                mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (базовый режим).");
+            } else {
+                mTvQuickRateState.setTextColor(0xFF93C5FD);
+                mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (постоянная разблокированная частота).");
+            }
+        }
+    }
+
+    private int rateHzToColorOsMode(int hz) {
+        switch (hz) {
+            case 0: return 0;
+            case 60: return 2;
+            case 90: return 1;
+            case 120: return 3;
+            case 144: return 4;
+            case 165: return 7;
+            case 185: return 8;
+            case 200: return 8;
+            default: return 3;
+        }
+    }
+
+    private void applyQuickRateSetting(final int hz) {
+        mQuickRateHz = hz;
+        renderQuickRateUi();
+        final int mode = rateHzToColorOsMode(hz);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String cmd = (hz >= 120)
+                    ? ("settings put --user 0 secure choice_mode_rate " + hz
+                        + " && settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode)
+                    : ("settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
+                final boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
+                if (ok) {
+                    try {
+                        Thread.sleep(200L);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            String msg = (hz == 0)
+                                ? "Выбран режим «Автовыбор»"
+                                : (hz == 200 ? "Включён разгон DDIC 200 Гц (199.7 Гц)" : ("Включена частота " + hz + " Гц"));
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su) для смены частоты экрана", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzQuickRate").start();
+    }
+
     private LinearLayout buildThermalCard() {
         LinearLayout card = makeCard("🌡️ Термоконтроль частоты");
 
@@ -498,12 +680,23 @@ public class SettingsActivity extends Activity {
         card.addView(makeSectionLabel("Сбрасывать при нагреве до:", 10));
 
         int maxHz = getMaxSupportedDrmHz();
-        int[] capVals = (maxHz >= 165) ? new int[]{60, 90, 120, 144, 165} : new int[]{60, 90, 120, 144};
+        int[] capVals;
+        int capPerRow;
+        if (maxHz >= 185) {
+            capVals = new int[]{60, 90, 120, 144, 165, 185};
+            capPerRow = 3;
+        } else if (maxHz >= 165) {
+            capVals = new int[]{60, 90, 120, 144, 165};
+            capPerRow = 5;
+        } else {
+            capVals = new int[]{60, 90, 120, 144};
+            capPerRow = 4;
+        }
         String[] capLbls = new String[capVals.length];
         for (int i = 0; i < capVals.length; i++) {
             capLbls[i] = capVals[i] + " Гц";
         }
-        addChipGrid(card, capVals, capLbls, capVals.length, mThermalCapButtons, mThermalCapValues, new IntAction() {
+        addChipGrid(card, capVals, capLbls, capPerRow, mThermalCapButtons, mThermalCapValues, new IntAction() {
             @Override
             public void onSelect(int val) {
                 applyThermalSetting(mThermalTriggerC, val);
@@ -539,9 +732,16 @@ public class SettingsActivity extends Activity {
 
         card.addView(makeSectionLabel("Ограничивать частоту до:", 10));
 
-        int[] capVals = new int[]{60, 90, 120, 144};
-        String[] capLbls = new String[]{"60 Гц", "90 Гц", "120 Гц", "144 Гц"};
-        addChipGrid(card, capVals, capLbls, 4, mBatCapButtons, mBatCapValues, new IntAction() {
+        int maxHz = getMaxSupportedDrmHz();
+        int[] capVals = (maxHz >= 185)
+            ? new int[]{60, 90, 120, 144, 165, 185}
+            : new int[]{60, 90, 120, 144};
+        String[] capLbls = new String[capVals.length];
+        for (int i = 0; i < capVals.length; i++) {
+            capLbls[i] = capVals[i] + " Гц";
+        }
+        int capPerRow = (capVals.length == 6) ? 3 : 4;
+        addChipGrid(card, capVals, capLbls, capPerRow, mBatCapButtons, mBatCapValues, new IntAction() {
             @Override
             public void onSelect(int val) {
                 applyBatterySetting(mBatThresholdPct, val);
@@ -565,8 +765,15 @@ public class SettingsActivity extends Activity {
 
         card.addView(makeSectionLabel("Частота экрана при включённом энергосбережении (ColorOS / OxygenOS):", 0));
 
-        int[] psVals = new int[]{0, 60, 90, 120, 144, -1};
-        String[] psLbls = new String[]{"Штатно", "60 Гц", "90 Гц", "120 Гц", "144 Гц", "Не снижать"};
+        int[] psVals;
+        String[] psLbls;
+        if (mHas200HzUi) {
+            psVals = new int[]{0, 60, 90, 120, 144, 165, 185, 200, -1};
+            psLbls = new String[]{"Штатно", "60 Гц", "90 Гц", "120 Гц", "144 Гц", "165 Гц", "185 Гц", "200 Гц", "Не снижать"};
+        } else {
+            psVals = new int[]{0, 60, 90, 120, 144, -1};
+            psLbls = new String[]{"Штатно", "60 Гц", "90 Гц", "120 Гц", "144 Гц", "Не снижать"};
+        }
         addChipGrid(card, psVals, psLbls, 3, mPowerSaveButtons, mPowerSaveValues, new IntAction() {
             @Override
             public void onSelect(int val) {
@@ -589,6 +796,25 @@ public class SettingsActivity extends Activity {
     private void syncAllPolicyUiFromSettings() {
         syncAutoModeUiFromSettings();
         try {
+            int mode = Settings.Secure.getInt(getContentResolver(), "oplus_customize_screen_refresh_rate", 0);
+            int choice = Settings.Secure.getInt(getContentResolver(), "choice_mode_rate", 165);
+            if (mode == 0) {
+                mQuickRateHz = 0;
+            } else if (mode == 2) {
+                mQuickRateHz = 60;
+            } else if (mode == 1) {
+                mQuickRateHz = 90;
+            } else if (mode == 3) {
+                mQuickRateHz = 120;
+            } else if (mode == 4) {
+                mQuickRateHz = 144;
+            } else if (mode == 7) {
+                mQuickRateHz = 165;
+            } else if (mode == 8) {
+                mQuickRateHz = (choice == 200 && mHas200HzUi) ? 200 : 185;
+            } else {
+                mQuickRateHz = choice;
+            }
             mThermalTriggerC = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 45);
             mThermalCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, 120);
             mBatThresholdPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
@@ -596,6 +822,7 @@ public class SettingsActivity extends Activity {
             mPowerSaveHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
         } catch (Throwable ignored) {
         }
+        renderQuickRateUi();
         renderExtraPolicyCards();
     }
 
@@ -671,7 +898,16 @@ public class SettingsActivity extends Activity {
         }
 
         // Power Save card
-        styleChips(mPowerSaveButtons, mPowerSaveValues, mPowerSaveHz, true, ACCENT_BLUE, 0xFF60A5FA);
+        for (int i = 0; i < mPowerSaveButtons.size(); i++) {
+            int val = mPowerSaveValues.get(i).intValue();
+            boolean sel = (val == mPowerSaveHz);
+            boolean isOc = (val == 200);
+            int bg = sel ? (isOc ? ACCENT_RED : ACCENT_BLUE) : BTN_DARK;
+            int border = sel ? (isOc ? 0xFFFB7185 : 0xFF60A5FA) : (isOc ? 0xFF7F1D1D : BORDER_CARD);
+            Button b = mPowerSaveButtons.get(i);
+            b.setBackground(roundedBox(bg, border, 9));
+            b.setTextColor(sel ? Color.WHITE : (isOc ? 0xFFFCA5A5 : TEXT_MAIN));
+        }
         if (mTvPowerSaveState != null) {
             String psBadge = lowPowerOn ? "Энергосбережение: ВКЛ · " : "Энергосбережение: выкл · ";
             if (mPowerSaveHz == 0) {
@@ -679,7 +915,10 @@ public class SettingsActivity extends Activity {
                 mTvPowerSaveState.setText(psBadge + "штатно ColorOS (60 Гц).");
             } else if (mPowerSaveHz == -1) {
                 mTvPowerSaveState.setTextColor(0xFF93C5FD);
-                mTvPowerSaveState.setText(psBadge + "частота НЕ снижается (держится выбранный режим).");
+                mTvPowerSaveState.setText(psBadge + "частота НЕ снижается (держится выбранный режим, включая 200 Гц).");
+            } else if (mPowerSaveHz == 200) {
+                mTvPowerSaveState.setTextColor(0xFFFCA5A5);
+                mTvPowerSaveState.setText(psBadge + "держит 200 Гц DDIC OC (199.7 Гц) + LTPO 1 Гц.");
             } else {
                 mTvPowerSaveState.setTextColor(0xFF86EFAC);
                 mTvPowerSaveState.setText(psBadge + "держит " + mPowerSaveHz + " Гц + LTPO 1 Гц.");
@@ -793,6 +1032,9 @@ public class SettingsActivity extends Activity {
             opts.add(Integer.valueOf(144));
             opts.add(Integer.valueOf(165));
         }
+        if (mHas200HzUi && !opts.contains(Integer.valueOf(200))) {
+            opts.add(Integer.valueOf(200));
+        }
         return opts;
     }
 
@@ -814,8 +1056,8 @@ public class SettingsActivity extends Activity {
         mAutoChipValues.clear();
         List<Integer> opts = getSupportedAutoTargetOptions();
 
-        // Arrange chips cleanly in rows of at most 5 buttons so text never clips
-        int perRow = (opts.size() <= 5) ? opts.size() : 4;
+        // Arrange chips cleanly in balanced rows (3x2 for 6 items on OP16, 4x1 on OP15)
+        int perRow = (opts.size() == 6) ? 3 : ((opts.size() <= 5) ? opts.size() : 4);
         LinearLayout row = null;
         for (int i = 0; i < opts.size(); i++) {
             if (i % perRow == 0) {
@@ -923,9 +1165,12 @@ public class SettingsActivity extends Activity {
             for (int i = 0; i < mAutoChipButtons.size(); i++) {
                 int val = mAutoChipValues.get(i).intValue();
                 boolean selected = (val == mAutoTargetHz);
+                boolean isOc = (val == 200);
+                int bg = selected ? (isOc ? ACCENT_RED : ACCENT_BLUE) : BTN_DARK;
+                int border = selected ? (isOc ? 0xFFFB7185 : 0xFF60A5FA) : (isOc ? 0xFF7F1D1D : BORDER_CARD);
                 Button b = mAutoChipButtons.get(i);
-                b.setBackground(roundedBox(selected ? ACCENT_BLUE : BTN_DARK, selected ? 0xFF60A5FA : BORDER_CARD, 9));
-                b.setTextColor(selected ? Color.WHITE : TEXT_MAIN);
+                b.setBackground(roundedBox(bg, border, 9));
+                b.setTextColor(selected ? Color.WHITE : (isOc ? 0xFFFCA5A5 : TEXT_MAIN));
             }
             if (mSwAutoKeep60 != null) {
                 mSwAutoKeep60.setChecked(mAutoKeep60);
@@ -936,6 +1181,13 @@ public class SettingsActivity extends Activity {
                 if (mAutoTargetHz <= 0) {
                     mTvAutoState.setTextColor(TEXT_MUTED);
                     mTvAutoState.setText("Сейчас: штатно ColorOS (90 Гц в приложениях, 120 Гц в системе).");
+                } else if (mAutoTargetHz == 200) {
+                    mTvAutoState.setTextColor(0xFFFCA5A5);
+                    mTvAutoState.setText(
+                        mAutoKeep60
+                            ? "Сейчас: до 200 Гц DDIC OC (199.7 Гц) в приложениях · 60 Гц в видео/камере · LTPO 1 Гц."
+                            : "Сейчас: до 200 Гц DDIC OC (199.7 Гц) везде (кроме камеры/AOD) · LTPO 1 Гц."
+                    );
                 } else if (mAutoKeep60) {
                     mTvAutoState.setTextColor(0xFF86EFAC);
                     mTvAutoState.setText("Сейчас: до " + mAutoTargetHz + " Гц в приложениях · 60 Гц в видео/камере сохраняются · LTPO активен.");
@@ -1026,11 +1278,17 @@ public class SettingsActivity extends Activity {
                     }
                 }
                 Collections.sort(rates);
-                sb.append("DRM-частоты: ").append(rates).append(" Гц\n");
+                sb.append("DRM-частоты: ").append(rates).append(" Гц")
+                    .append(mHas200HzUi ? " + 200 Гц DDIC OC\n" : "\n");
             }
         } catch (Throwable t) {
             sb.append("Display err: ").append(t.getMessage()).append('\n');
         }
+        int curMode = -1;
+        int curChoice = -1;
+        int curAutoHz = 0;
+        int curPsHz = 0;
+        boolean curLowPower = false;
         try {
             int mode = Settings.Secure.getInt(getContentResolver(), "oplus_customize_screen_refresh_rate", -1);
             int choice = Settings.Secure.getInt(getContentResolver(), "choice_mode_rate", -1);
@@ -1043,6 +1301,12 @@ public class SettingsActivity extends Activity {
             int batPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             int batCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             int psHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
+            curMode = mode;
+            curChoice = choice;
+            curAutoHz = autoHz;
+            curPsHz = psHz;
+            curLowPower = Settings.Global.getInt(getContentResolver(), "low_power", 0) == 1
+                || Settings.System.getInt(getContentResolver(), "super_powersave_mode_state", 0) == 1;
             sb.append(String.format(
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
@@ -1065,9 +1329,44 @@ public class SettingsActivity extends Activity {
         String panel = GitHubUpdater.runSu("cat /sys/kernel/oplus_display/panel_id 2>/dev/null");
         if (panel.startsWith("OK:")) {
             String pid = panel.substring(3).trim();
-            boolean aa688 = pid.toLowerCase(Locale.US).startsWith("5c 04 00");
+            final boolean aa688 = pid.toLowerCase(Locale.US).startsWith("5c 04 00");
+            try {
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_PANEL_IS_AA688, aa688)
+                    .apply();
+            } catch (Throwable ignored) {
+            }
+            if (aa688 != mHas200HzUi) {
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing()) {
+                            recreate();
+                        }
+                    }
+                });
+            }
             sb.append("Panel ID: ").append(pid)
                 .append(aa688 ? " (OP16 AA688 · 200 Гц OC ✓)" : " (штатные + OC DTBO)");
+            if (aa688) {
+                int effMode = curMode;
+                if (curLowPower && curPsHz == -1) {
+                    try {
+                        int pre = Settings.System.getInt(getContentResolver(), "power_save_pre_refresh_state", -1);
+                        if (pre >= 0 && pre != 2) {
+                            effMode = pre;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                boolean oc200Active = (curLowPower && curPsHz == 200)
+                    || ((!curLowPower || curPsHz == -1) && effMode == 0 && curAutoHz == 200)
+                    || ((!curLowPower || curPsHz == -1) && effMode == 8 && curChoice == 200);
+                sb.append("\nDDIC 200 Гц OC: ").append(
+                    oc200Active ? "АКТИВЕН (199.7 Гц · reg 00 dd)" : "выкл (штатная сетка · reg 00 ee)"
+                );
+            }
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");
         }

@@ -163,7 +163,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             sThermalTriggerC = trigC;
 
             int thCap = Settings.Global.getInt(cr, KEY_THERMAL_CAP_HZ, 120);
-            if (thCap < 60 || thCap > 185) {
+            if (thCap < 60 || thCap > 200) {
                 thCap = 120;
             }
             sThermalCapHz = thCap;
@@ -175,13 +175,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             sBatteryThresholdPct = batPct;
 
             int batCap = Settings.Global.getInt(cr, KEY_BATTERY_CAP_HZ, 60);
-            if (batCap < 60 || batCap > 165) {
+            if (batCap < 60 || batCap > 200) {
                 batCap = 60;
             }
             sBatteryCapHz = batCap;
 
             int psHz = Settings.Global.getInt(cr, KEY_POWERSAVE_HZ, 0);
-            if (psHz != 0 && psHz != -1 && (psHz < 60 || psHz > 185)) {
+            if (psHz != 0 && psHz != -1 && (psHz < 60 || psHz > 240)) {
                 psHz = 0;
             }
             sPowerSaveHz = psHz;
@@ -731,21 +731,34 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private static boolean isOverclock200Requested(ContentResolver cr) {
-        if (cr == null) {
+        if (cr == null || !isAA688Panel()) {
             return false;
         }
         int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, 0);
         int effMode = resolveEffectiveSettingMode(cr, rawMode);
         sSettingMode = effMode;
-        if (!isAA688Panel()) {
-            return false;
-        }
+        // Any active Thermal/Battery/Stock-Thermal cap < 200 Hz (including 185 Hz step-down or emergency >=50C)
+        // cleanly reverts DDIC 200 -> stock
         float capHz = getActiveCapHz();
-        if (capHz > 0.0f && capHz < 185.0f) {
+        if (capHz > 0.0f && capHz < 199.0f) {
             return false;
         }
-        if (sPowerSaveActive && sPowerSaveHz != -1) {
+        if (sHighTempCapHz > 0.0f && sHighTempCapHz < 199.0f) {
             return false;
+        }
+        if (sThermalTriggerC > 0 && sBatteryTempC >= getThermalEmergencyC()) {
+            return false;
+        }
+        if (sPowerSaveActive) {
+            if (sPowerSaveHz == 200) {
+                return true;
+            }
+            if (sPowerSaveHz != -1) {
+                return false;
+            }
+        }
+        if (effMode == 0 && sAutoTargetHz == 200) {
+            return true;
         }
         int choice = getSecureIntUser0(cr, KEY_CHOICE_RATE, 165);
         return rateIndexToHz(effMode) >= 180.0f && choice == 200;
@@ -850,6 +863,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
                 writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_D8);
                 String curD8 = normalizeHex(readSysfs(PATH_WRITE_PANEL_REG));
+                if (curD8.isEmpty() || curD8.startsWith("00 00 00 00")) {
+                    return SYNC_NOT_READY;
+                }
                 boolean isStock = curD8.startsWith(D8_PREFIX_STOCK);
                 boolean isKnownOc = curD8.startsWith(D8_PREFIX_200HZ)
                     || curD8.startsWith(D8_PREFIX_LEGACY_DC)
@@ -939,7 +955,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static void notifyDdicSettingsChanged(String reason) {
         DdicOverclockController ctrl = sDdicController;
         if (ctrl != null) {
-            ctrl.scheduleSettingsSync(reason, 30L);
+            ctrl.scheduleSettingsSync(reason, 180L);
         }
     }
 
@@ -1116,12 +1132,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             ContentObserver observer = new ContentObserver(mHandler) {
                 @Override
                 public void onChange(boolean selfChange) {
-                    scheduleSettingsSync("settings_observer", 30L);
+                    scheduleSettingsSync("settings_observer", 180L);
                 }
 
                 @Override
                 public void onChange(boolean selfChange, Uri uri) {
-                    scheduleSettingsSync("settings_observer", 30L);
+                    scheduleSettingsSync("settings_observer", 180L);
                 }
             };
             mResolver.registerContentObserver(Settings.Secure.getUriFor(KEY_CHOICE_RATE), false, observer);
@@ -1288,10 +1304,15 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 reevaluateHighTempVote(reason);
             }
             if (want) {
+                if (mDdic200Active && !forceCheck) {
+                    return;
+                }
                 int res = applyDdic200Hz(true, reason);
                 if (res == SYNC_OK_APPLIED || res == SYNC_OK_ALREADY) {
                     mDdic200Active = true;
                     mNeedRevertOnWake = false;
+                } else if (res == SYNC_NOT_READY && reason != null && !reason.endsWith("_retry")) {
+                    scheduleSettingsSync(reason + "_retry", 250L);
                 }
             } else {
                 if (!mDdic200Active && !mNeedRevertOnWake && !forceCheck) {
@@ -1301,8 +1322,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 if (res == SYNC_OK_APPLIED || res == SYNC_OK_ALREADY) {
                     mDdic200Active = false;
                     mNeedRevertOnWake = false;
-                } else if (res == SYNC_NOT_READY && mDdic200Active) {
-                    mNeedRevertOnWake = true;
+                } else if (res == SYNC_NOT_READY) {
+                    if (mDdic200Active) {
+                        mNeedRevertOnWake = true;
+                    }
+                    if (reason != null && !reason.endsWith("_retry")) {
+                        scheduleSettingsSync(reason + "_retry", 250L);
+                    }
                 }
             }
         }
@@ -1374,7 +1400,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.5)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.6)...");
 
         try {
             sRrUtilsClass = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateUtils", cl);
@@ -2100,7 +2126,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.5)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.6)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

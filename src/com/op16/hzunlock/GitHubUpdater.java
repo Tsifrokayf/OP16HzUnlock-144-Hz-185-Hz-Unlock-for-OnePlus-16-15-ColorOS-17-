@@ -59,6 +59,7 @@ public final class GitHubUpdater {
 
     public static final String SAFE_SOFT_REBOOT_CMD =
         "for p in $(ps -A -o PID,ARGS 2>/dev/null | grep -E 'encored|copg_proxy\\.sh|/modules/COPG/controller' | grep -v grep | awk '{print $1}'); do "
+            + "[ \"$p\" = \"$$\" ] || [ \"$p\" = \"$PPID\" ] && continue; "
             + "kill -9 \"$p\" 2>/dev/null || true; done; "
             + "if [ -x /data/adb/ksud ]; then /data/adb/ksud soft-reboot; "
             + "elif [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud soft-reboot; "
