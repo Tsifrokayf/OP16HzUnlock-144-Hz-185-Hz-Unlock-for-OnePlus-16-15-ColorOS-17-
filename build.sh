@@ -2,12 +2,16 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
+if ! javac -version >/dev/null 2>&1; then
+  export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home}"
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
 SDK="/Users/tsifrokayf/Library/Android/sdk"
 BT="$SDK/build-tools/37.0.0"
 ANDROID_JAR="$SDK/platforms/android-35/android.jar"
 OUT="$DIR/build"
 KEYSTORE="/Users/tsifrokayf/Desktop/OnePlus16/HzFixer/hzfix.jks"
-FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-1.1.apk"
+FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.0.apk"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/res_flat" "$OUT/gen" "$OUT/stub_classes" "$OUT/classes" "$OUT/dex"

@@ -1,83 +1,91 @@
-# OP16HzUnlock — 144 Hz & 185 Hz Unlock for OnePlus 16 / 15 (ColorOS 17)
+# OP15/16 Hz Unlock (`OP16HzUnlock`) — Universal 144 / 165 / 185 / 195 / 200 Hz Unlock for OnePlus 15 & 16 (ColorOS 16 / 17)
 
 **English** | [Русский](README.ru.md)
 
-Lightweight, open-source, fully systemless **LSPosed / Vector** module (~16 KB) that unlocks the native **144 Hz** and **185 Hz** display modes on **OnePlus 16 (PYB110)** / **OnePlus 15** running **ColorOS 17 (Android 17)** and integrates them directly into the stock ColorOS Display Settings menu.
+Lightweight, open-source, fully systemless **LSPosed / Vector** module (~28 KB) that unlocks high refresh rates globally across **OnePlus 15** and **OnePlus 16** running **ColorOS 16 / 17**, integrates all detected modes directly into stock ColorOS Display Settings, fixes OLED brightness flicker on transitions, raises the thermal refresh-rate threshold, and adds a **systemless 200 Hz (199.7 Hz) DDIC overclock** for OnePlus 16 (`AA688` panel) without unlocking the bootloader or patching `dtbo`.
 
 ---
 
 ## Features
 
-- **Native Settings UI integration** — adds all 4 high refresh rate options (**120 Hz / 144 Hz / 165 Hz / 185 Hz**) to *Settings → Display & brightness → Screen refresh rate → High → Refresh rate*.
-- **True hardware switching** — removes `OplusRefreshRatePolicyImpl` system-wide 120/165 Hz caps so `SurfaceFlinger` switches to real hardware modes (`144.00 Hz`, `165.00 Hz`, `185.00 Hz`) across the system and third-party apps.
-- **Fixes 60 Hz fallback bug (v1.1)** — hooks `OplusRefreshRatePolicyImpl$SettingsObserver.updatePeakRefreshRate()` and `resetMinRefreshRate()`, preventing ColorOS from forcibly resetting `min_refresh_rate` to `0.0` (which caused `DisplayModeDirector` to clamp rendering to 60 Hz).
-- **Safe & systemless** — preserves Camera refresh limits, AOD 30 Hz, Standard 60 Hz, and adaptive LTPO in Auto mode. Does not modify any system partitions (`boot`, `super`, `vbmeta`) and works even with temporary LKM root on a locked bootloader.
+- **Universal OnePlus 15 & OnePlus 16 support (v2.0)** — dynamically reads all hardware/DRM modes from `Display.getSupportedModes()` and resolves `rateId ↔ Hz` via `OplusRefreshRateUtils` (no hardcoded IDs or fake modes):
+  - **Stock OnePlus 15 (`165 Hz`):** unlocks **120 / 144 / 165 Hz** globally across all apps (supports both ColorOS 16/17 dropdown UI and ColorOS 16 builds without the sub-dropdown).
+  - **Overclocked OnePlus 15 (DTBO `185 Hz` / `195 Hz` / any custom `>165 Hz`):** automatically detects custom DTBO modes from `Display.getSupportedModes()`, registers them inside `OplusRefreshRateUtils` (`185 → id 8`, custom rates like `195 Hz → id 9+`, safe `getSettingModeIndex → 4`), exposes them directly in ColorOS Settings, and unlocks them system-wide.
+  - **OnePlus 16 (`PYB110`, panel `AA688`, `panel_id = 5c 04 00`):** unlocks **120 / 144 / 165 / 185 Hz** + adds a **systemless 200 Hz DDIC overclock** (`P22 0xD8 = 00 dd 00 10 24 1a 15` → **199.7 Hz / 5.008 ms**, **0 dropped frames** in native UFO test, automatic restore after sleep/AOD, and `TouchIdle` pause while 200 Hz is active). On OnePlus 15 and other panels, `write_panel_reg` is never touched.
+- **Anti-flicker & zero swipe-up drops (v1.3–v1.5)** — hooks `OplusRefreshRatePolicyImpl.getLauncherRateId(int)` and `OplusRefreshRateCore.updateVoteLocked` for `PRIORITY_START_ANIMATION_BOOST (90)`, `PRIORITY_LAUNCHER_REQUEST (85)`, and `PRIORITY_ANIMATION_BOOST (40)` so swiping up, returning to Launcher, or opening Google Search no longer drops `185/200 → 165 → 185/200 Hz` (or `165 → 120 → 165 Hz`) causing OLED brightness jumps.
+- **Raised thermal threshold & 120 Hz minimum floor (v1.7)** — replaces ColorOS's aggressive `39–43 °C → 120 / 90 Hz` drops with:
+  - **`< 45.0 °C`** (release `< 43.5 °C`, `1.5 °C` hysteresis): holds full selected refresh rate (`144 / 165 / 185 / 195 / 199.7 Hz`);
+  - **`45.0 – 49.9 °C`**: allows thermal throttling with a strict **`120 Hz` minimum floor** (never drops to 90/60 Hz, and keeps boost votes aligned to 120 Hz with zero flicker);
+  - **`≥ 50.0 °C`**: hardware safety valve — passes stock ColorOS thermal protection untouched.
+- **Fixes 60 Hz fallback bug (v1.1)** — hooks `SettingsObserver.updatePeakRefreshRate()` and `resetMinRefreshRate()` so `DisplayModeDirector` never clamps rendering back to 60 Hz.
+- **Global enforcement** — no need to manually toggle apps in *"Supported apps"*; all apps receive the selected high rate while preserving Camera limits, AOD 30 Hz, Standard 60 Hz, and adaptive LTPO in Auto mode.
+
+> **Want systemless DDIC overclocking on OnePlus 15 without flashing DTBO (like on OnePlus 16)?**
+> Open an Issue with your OnePlus 15's output of `cat /sys/kernel/oplus_display/panel_id` and a dump of `/proc/device-tree/soc/qcom,mdss_mdp@0/*panel*` (or `dtbo.img`), and we can safely add panel-gated DDIC overclocking by `panel_id`.
 
 ---
 
 ## Screenshots
 
-| Active 185 Hz in Settings | Dropdown 120 / 144 / 165 / 185 Hz |
-| :---: | :---: |
-| ![Settings 185Hz](screenshots/01_settings_185hz.png) | ![Dropdown](screenshots/02_dropdown_120_144_165_185.png) |
+| 200 Hz in Settings (OnePlus 16) | Dropdown 120–185/200 Hz | Native UFO Hz Test (199.8 Hz, 0 drops) |
+| :---: | :---: | :---: |
+| ![Settings 200Hz](screenshots/03_settings_200hz.png) | ![Dropdown](screenshots/02_dropdown_120_144_165_185.png) | ![UFO Hz Test 199.8Hz](screenshots/04_ufo_test_1997hz.png) |
 
 ---
 
 ## Requirements
 
-- **Device:** OnePlus 16 (`PYB110`, tested on ColorOS 17 / Android 17). Should also work on OnePlus 15 (same display architecture and `OplusRefreshRatePolicyImpl`).
-- **Framework:** LSPosed / Vector / JingMatrix LSPosed (Zygisk).
+- **Devices:**
+  - **OnePlus 16 (`PYB110`)** — ColorOS 17 / Android 17 (tested live: `120 / 144 / 165 / 185 / 200 Hz`).
+  - **OnePlus 15 (`PLK110` / `CPH2747` / `CPH2745`)** — ColorOS 16 / 17 (stock `120 / 144 / 165 Hz` + OC DTBO `185 / 195+ Hz`).
+- **Framework:** LSPosed / Vector / JingMatrix LSPosed (Zygisk; works with temporary LKM root on a locked bootloader too).
 
 ---
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-1.1.apk`** from [Releases](../../releases).
-2. Open **LSPosed / Vector Manager → Modules → OP16 144/185 Гц** and enable the module.
+1. Download and install **`OP16HzUnlock-2.0.apk`** from [Releases](../../releases).
+2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable **exactly 2 targets** in Scope:
    - **System Framework** (`system`)
    - **Settings** (`com.android.settings`)
-4. Reboot your device (if using temporary LKM root on a locked bootloader, use **Soft Reboot**: `su -c "/data/adb/ksud soft-reboot"`).
-5. Go to **Settings → Display & brightness → Screen refresh rate → High → Refresh rate** and choose **120 / 144 / 165 / 185 Hz**.
+4. Reboot your device (or use **Soft Reboot** `su -c "/data/adb/ksud soft-reboot"` to preserve temporary LKM root).
+5. Go to **Settings → Display & brightness → Screen refresh rate → High → Refresh rate** and pick your desired refresh rate.
 
 ---
 
-## Verification via ADB
+## Verification (Native UFO Hz Test & ADB)
+
+Because the built-in Developer Options refresh-rate overlay only prints the nominal DRM mode (`185`) and mobile browsers throttle web TestUFO, [Releases](../../releases) also includes **`UfoHzTest-1.2.apk`** (works **without root**):
+- Measures true hardware VSYNC/TE frequency (`199.7 Hz`, `5.01 ms`, `OC` / thermal badge, jitter, dropped frames, 180-frame oscilloscope graph).
+- Includes classic **UFO Test** (1 / 3 / 4 synced lanes + pursuit sync track), **40-cell Frame Skipping grid** (for camera shutter verification at 1/10–1/15 s), and **Motion Clarity** mode.
+
+Or check via ADB:
 
 ```bash
-adb shell "su -c 'dumpsys SurfaceFlinger | grep -E \"activeMode=|renderRate=\" | head -n 4'"
-```
-
-Expected output on OnePlus 16:
-
-```text
-120 Hz: activeMode={id=9,  hwcId=9,  resolution=1080x2354, vsyncRate=120.00 Hz}, renderRate=120.00 Hz
-144 Hz: activeMode={id=11, hwcId=11, resolution=1080x2354, vsyncRate=144.00 Hz}, renderRate=144.00 Hz
-165 Hz: activeMode={id=12, hwcId=12, resolution=1080x2354, vsyncRate=165.00 Hz}, renderRate=165.00 Hz
-185 Hz: activeMode={id=13, hwcId=13, resolution=1080x2354, vsyncRate=185.00 Hz}, renderRate=185.00 Hz
+adb shell "su -c 'dumpsys SurfaceFlinger | grep -E \"activeMode=|renderRate=|period =\" | head -n 6'"
 ```
 
 ---
 
 ## How It Works
 
-All hooks live in a single clean file: [`src/com/op16/hzunlock/RefreshRateUnlockHook.java`](src/com/op16/hzunlock/RefreshRateUnlockHook.java).
+All hooks live in a single unobfuscated Java file: [`src/com/op16/hzunlock/RefreshRateUnlockHook.java`](src/com/op16/hzunlock/RefreshRateUnlockHook.java).
 
 - **`system` (`oplus-services.jar`)**:
-  - `OplusRefreshRateConfigs.getDefaultRateId(int)` — maps rate IDs `4` (144 Hz), `7` (165 Hz), and `8` (185 Hz) directly instead of falling back to `3` (120 Hz).
-  - `OplusRefreshRatePolicyImpl$PickRefreshRateData.getPickPreferredId()` & `getWindowPreferredModeId(int, DisplayInfo)` — applies the selected high rate across apps while preserving AOD (30 Hz) and camera restrictions.
-  - `forceMaxRefreshRateSettings`, `adjustRefreshForDefaultMax`, `getMaxRateIdInLimit144` — disables downward rate capping when 144/165/185 Hz is active.
-  - `OplusRefreshRatePolicyImpl$SettingsObserver.updatePeakRefreshRate()` & `resetMinRefreshRate()` — keeps `peak_refresh_rate` and `min_refresh_rate` synchronized with the chosen rate so `DisplayModeDirector` does not clamp rendering back to 60 Hz.
+  - `OplusRefreshRateUtils` (`getRefreshRateById`, `getRefreshRateIdByRate`, `getDefaultRefreshRateId`, `getSettingModeIndex`) & `OplusRefreshRatePolicyImpl.isExtremeSettingMode` — dynamically register `185 Hz` (`id=8`) and any custom DTBO OC rates (`195+ Hz` → `id=9+`).
+  - `OplusRefreshRateConfigs.getDefaultRateId`, `PickRefreshRateData.getPickPreferredId`, `getWindowPreferredModeId`, `forceMaxRefreshRateSettings`, `adjustRefreshForDefaultMax`, `getMaxRateIdInLimit144` — unlock all high rates globally while keeping AOD 30 Hz and Camera untouched.
+  - `SettingsObserver.updatePeakRefreshRate` & `resetMinRefreshRate` — keep `peak_refresh_rate` / `min_refresh_rate` synced with the active mode.
+  - `OplusRefreshRatePolicyImpl.getLauncherRateId`, `setHighTemperatureStatus` & `OplusRefreshRateCore.updateVoteLocked` — prevent swipe-up/launcher/search downgrades (`40/85/90`), enforce the raised `45.0 °C` thermal threshold with `120 Hz` minimum floor (emergency stock valve `≥ 50.0 °C`), and eliminate brightness ping-pong.
+  - `DdicOverclockController` & `OPlusExternalRefreshRateManager` (strictly gated on OnePlus 16 `panel_id == 5c 04 00`) — applies `P22 0xD8 = 00 dd 00 10 24 1a 15` (`199.7 Hz / 5.008 ms`), restores after wake (`350 / 750 / 1400 ms`), and pauses `TouchIdle` while 200 Hz OC is active.
 - **`com.android.settings` (`Settings.apk`)**:
-  - `ScreenRefreshUtils.getExtremeRefreshLevelRate()` — returns `185` instead of `165`.
-  - `ScreenRefreshUtils.setChoiceModeRate` / `normalizeHighRefreshGear` / `setRateMode` — persists `choice_mode_rate` and `oplus_customize_screen_refresh_rate` (`3/4/7/8`).
-  - `ScreenRefreshRateFragment.setupRefreshRateSettingEntries` / `refreshRateSettingSummary` — populates the native ColorOS dropdown with `120 / 144 / 165 / 185 Гц`.
+  - Dynamically populates the ColorOS Settings dropdown from `Display.getSupportedModes()` (plus `200 Hz` on OP16 `AA688`), updates `getExtremeRefreshLevelRate()` to `maxDrmHz`, and supports ColorOS 16 builds without a sub-dropdown.
 
 ---
 
 ## Building from Source
 
-Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`, `android.jar`). Update `SDK` and `KEYSTORE` paths in `build.sh`, then run:
+Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`, `android.jar`). Adjust paths in `build.sh` and run:
 
 ```bash
 ./build.sh
@@ -87,8 +95,15 @@ Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`
 
 ## Changelog
 
-- **v1.1** — Fixed 144 Hz / 165 Hz / 120 Hz falling back to 60 Hz by hooking `SettingsObserver.updatePeakRefreshRate()` and `resetMinRefreshRate()`, and cleared sticky `mOverridePeakRefreshRate` when switching down.
-- **v1.0** — Initial release with 120 / 144 / 165 / 185 Hz Settings UI dropdown and `system_server` policy hooks.
+- **v2.0** — Universal **OnePlus 15 & OnePlus 16** support: dynamic hardware/DTBO rate detection (`120/144/165` on stock OP15, `185/195+ Hz` on OC DTBO OP15 via `OplusRefreshRateUtils` hooks, `120/144/165/185/200 Hz` on OP16 `AA688`), ColorOS 16 no-dropdown fallback, locale-aware `Hz`/`Гц` labels.
+- **v1.7** — Raised thermal refresh-rate threshold to `45.0 °C` (`43.5 °C` release hysteresis) with strict `120 Hz` minimum floor and `≥ 50.0 °C` stock safety valve.
+- **v1.6** — Refined OP16 DDIC OC timing from `0xDC` (`4.986 ms`) to `0xDD` (`5.008 ms` / `199.7 Hz`, safely above DT `transfer-time-us=5000 µs`), achieving **0 dropped frames** over 4500+ consecutive frames in native UFO test.
+- **v1.5** — Thermal-aware boost clamping in `updateVoteLocked` to prevent `120 ↔ 200 Hz` flicker while thermally throttled.
+- **v1.4** — Hooked `getLauncherRateId` and `OplusRefreshRateCore.updateVoteLocked` (`40/85/90`) to eliminate `185 → 165 → 185 Hz` brightness jumps on swipe-up and Google Search.
+- **v1.3** — Added `OPlusExternalRefreshRateManager` (`TouchIdle`) pause during 200 Hz OC and preserved stock `b5/b6` emission bytes (`1a 15`) to eliminate scroll/idle brightness jumps.
+- **v1.2** — Added systemless `200 Hz` DDIC overclock (`DdicOverclockController` + safe wake restoration `350/750/1400 ms`) gated strictly to OnePlus 16 `AA688` (`panel_id = 5c 04 00`).
+- **v1.1** — Fixed 120/144/165 Hz falling back to 60 Hz via `SettingsObserver` hooks.
+- **v1.0** — Initial release.
 
 ---
 
