@@ -48,10 +48,10 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.9.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.10.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
-3. Enable **exactly 2 targets** in Scope:
-   - **System Framework** (`system`)
+3. Enable the recommended targets in Scope:
+   - **System Framework** (`system_server` on Vector v2.2+ / LSPosed v2.2.2+, and/or **System Framework / Android System** `system`)
    - **Settings** (`com.android.settings`)
 4. Reboot your device (or use **Soft Reboot** `su -c "/data/adb/ksud soft-reboot"` to preserve temporary LKM root).
 5. Go to **Settings → Display & brightness → Screen refresh rate → High → Refresh rate** and pick your desired refresh rate.

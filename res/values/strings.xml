@@ -4,6 +4,7 @@
     <string name="qs_tile_label">Частота Гц</string>
     <string name="xposed_desc">Универсальный анлок 144/165/185/195+ Гц (и 200 Гц DDIC OC на OP16) для OnePlus 15/16 + плитка в шторке + автообновление с GitHub</string>
     <string-array name="xposed_scope">
+        <item>system_server</item>
         <item>system</item>
         <item>com.android.settings</item>
     </string-array>

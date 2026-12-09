@@ -78,11 +78,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
     private static final Object DDIC_LOCK = new Object();
     private static final Object INIT_LOCK = new Object();
+    private static final java.util.concurrent.atomic.AtomicBoolean sSystemServerHooked =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
 
-    private static final int PRIORITY_ANIMATION_BOOST = 40;
-    private static final int PRIORITY_HIGH_TEMPERATURE = 80;
-    private static final int PRIORITY_LAUNCHER_REQUEST = 85;
-    private static final int PRIORITY_START_ANIMATION_BOOST = 90;
+    private static volatile int PRIORITY_ANIMATION_BOOST = 40;
+    private static volatile int PRIORITY_HIGH_TEMPERATURE = 80;
+    private static volatile int PRIORITY_LAUNCHER_REQUEST = 85;
+    private static volatile int PRIORITY_START_ANIMATION_BOOST = 90;
 
     // Raised thermal refresh-rate policy (for unlocked 144/165/185/200 Hz modes):
     // - Stock ColorOS throttles at ~40-41 C (120 Hz) and ~43 C (90 Hz).
@@ -1392,15 +1394,50 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (lpparam == null || lpparam.packageName == null) {
             return;
         }
-        if ("android".equals(lpparam.packageName) || "system".equals(lpparam.packageName)) {
-            hookSystemServer(lpparam.classLoader);
+        boolean isSystemProc = "system_server".equals(lpparam.packageName)
+            || "system_server".equals(lpparam.processName)
+            || "android".equals(lpparam.packageName)
+            || "system".equals(lpparam.packageName);
+        if (isSystemProc) {
+            try {
+                XposedHelpers.findClass("com.android.server.wm.OplusRefreshRatePolicyImpl", lpparam.classLoader);
+            } catch (Throwable notPolicyLoader) {
+                return;
+            }
+            if (sSystemServerHooked.compareAndSet(false, true)) {
+                XposedBridge.log(TAG + "Matched system_server (pkg=" + lpparam.packageName + ", proc=" + lpparam.processName + ")");
+                hookSystemServer(lpparam.classLoader);
+            }
         } else if ("com.android.settings".equals(lpparam.packageName)) {
             hookSettings(lpparam.classLoader);
         }
     }
 
+    private static int readStaticIntFieldOrDefault(Class<?> cls, String name, int defVal) {
+        try {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getInt(null);
+        } catch (Throwable ignored) {
+            return defVal;
+        }
+    }
+
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.9)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.10)...");
+
+        try {
+            Class<?> coreCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateCore", cl);
+            PRIORITY_ANIMATION_BOOST = readStaticIntFieldOrDefault(coreCls, "PRIORITY_ANIMATION_BOOST", PRIORITY_ANIMATION_BOOST);
+            PRIORITY_HIGH_TEMPERATURE = readStaticIntFieldOrDefault(coreCls, "PRIORITY_HIGH_TEMPERATURE", PRIORITY_HIGH_TEMPERATURE);
+            PRIORITY_LAUNCHER_REQUEST = readStaticIntFieldOrDefault(coreCls, "PRIORITY_LAUNCHER_REQUEST", PRIORITY_LAUNCHER_REQUEST);
+            PRIORITY_START_ANIMATION_BOOST = readStaticIntFieldOrDefault(coreCls, "PRIORITY_START_ANIMATION_BOOST", PRIORITY_START_ANIMATION_BOOST);
+            XposedBridge.log(TAG + "Priorities: anim=" + PRIORITY_ANIMATION_BOOST
+                + " temp=" + PRIORITY_HIGH_TEMPERATURE
+                + " launcher=" + PRIORITY_LAUNCHER_REQUEST
+                + " startAnim=" + PRIORITY_START_ANIMATION_BOOST);
+        } catch (Throwable ignored) {
+        }
 
         try {
             sRrUtilsClass = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateUtils", cl);
@@ -2068,6 +2105,15 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             int mode = sSettingMode;
+                            if (mode <= 0 && sPolicyImpl != null) {
+                                try {
+                                    mode = (Integer) XposedHelpers.callMethod(sPolicyImpl, "getCurrentSettingMode");
+                                    if (mode > 0) {
+                                        sSettingMode = mode;
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
                             float activeCap = getActiveCapHz();
                             float targetHz = isUnlockedHighMode(mode) ? rateIndexToHz(mode) : 0.0f;
                             if (targetHz <= 0.0f && activeCap <= 0.0f) {
@@ -2126,7 +2172,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.9)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.10)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

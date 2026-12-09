@@ -1819,7 +1819,7 @@ public class SettingsActivity extends Activity {
                 mode, choice, minR, peakR
             ));
             if (mode >= 4 && minR >= 0.0f && minR < 100.0f && !curLowPower) {
-                sb.append("⚠️ Хук «Система Android» (android) не активен — отметьте её в LSPosed/Vector и сделайте ребут!\n");
+                sb.append("⚠️ Хук «System Framework» (system_server) не активен — отметьте «System Framework (system_server)» в LSPosed/Vector и сделайте ребут!\n");
             }
             sb.append("Автовыбор: ").append(
                 autoHz <= 0

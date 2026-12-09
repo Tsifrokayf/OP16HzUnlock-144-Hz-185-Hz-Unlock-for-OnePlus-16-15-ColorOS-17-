@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.9",
-  "versionCode": 18,
-  "updated_at": "2026-12-09",
-  "file": "OP16HzUnlock-2.9.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.9/OP16HzUnlock-2.9.apk",
-  "changelog": "Добавлен системлесс-патч «LTPO 165 → 1 Гц (ADFR XML)» для OnePlus 15: аккуратно снимает ограничение 33 Гц в multimedia_display_adfr2minfps_config.xml через post-fs-data.d с автодетектом числа уровней яркости (6/8/10 значений, для OnePlus 15: 1 1 33 1 165 1 165 11 165 11). На OnePlus 16 автоматически определяет, что 1 Гц уже включён с завода, и ничего лишнего не монтирует. В копируемый дамп добавлен раздел [ADFR XML]. Также включает RAM-фикс плавности 200 Гц (±0.00 мс) из v2.8."
+  "version": "2.10",
+  "versionCode": 19,
+  "updated_at": "2026-12-10",
+  "file": "OP16HzUnlock-2.10.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.10/OP16HzUnlock-2.10.apk",
+  "changelog": "Критичный фикс для Vector v2.2+ и LSPosed v2.2.2+ на Android 17: добавлен системный скоуп system_server (System Framework) в xposed_scope и обработчик handleLoadPackage (в новых версиях Vector/LSPosed «System Framework / system_server» выделен отдельным пунктом от «Система Android / android»). Теперь хуки system_server на OnePlus 15/16 активируются сразу, полностью убирая сбросы 165 → 120 Гц при сворачивании/недавних и включая все частоты (120/144/165/185/200 Гц) + динамическое чтение приоритетов OplusRefreshRateCore."
 }
