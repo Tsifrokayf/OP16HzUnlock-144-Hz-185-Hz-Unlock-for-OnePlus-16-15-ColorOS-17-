@@ -51,11 +51,17 @@ public final class GitHubUpdater {
     public static final String KEY_LAST_NOTIFIED_CODE = "last_notified_code";
     public static final String KEY_LAST_CHECK_TIME = "last_check_time";
     public static final String EXTRA_FROM_NOTIF = "from_update_notif";
+    public static final String EXTRA_AUTO_INSTALL = "auto_install_update";
 
-    private static final String CHANNEL_ID = "op16hz_updates";
+    private static final String LEGACY_CHANNEL_ID = "op16hz_updates";
+    private static final String CHANNEL_ID = "op16hz_updates_headsup_v2";
     private static final int NOTIF_ID = 16021;
     private static final int JOB_ID_PERIODIC = 1601;
     private static final int JOB_ID_ONESHOT = 1602;
+    private static final long PERIODIC_INTERVAL_MS = 4L * 60L * 60L * 1000L; // every 4 hours
+    private static final long THROTTLED_CHECK_COOLDOWN_MS = 30L * 60L * 1000L; // 30 min on shade pull
+    private static final java.util.concurrent.atomic.AtomicBoolean sBgChecking =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public static final String SAFE_SOFT_REBOOT_CMD =
         "for p in $(ps -A -o PID,ARGS 2>/dev/null | grep -E 'encored|copg_proxy\\.sh|/modules/COPG/controller' | grep -v grep | awk '{print $1}'); do "
@@ -142,7 +148,7 @@ public final class GitHubUpdater {
             ComponentName comp = new ComponentName(ctx, UpdateCheckJobService.class);
             JobInfo job = new JobInfo.Builder(JOB_ID_PERIODIC, comp)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(24L * 60L * 60L * 1000L)
+                .setPeriodic(PERIODIC_INTERVAL_MS)
                 .setPersisted(true)
                 .build();
             js.schedule(job);
@@ -355,6 +361,71 @@ public final class GitHubUpdater {
             .apply();
     }
 
+    /**
+     * Triggers a non-blocking background update check (at most once per 30 minutes)
+     * e.g. when the user pulls down Quick Settings, so heads-up update banners appear
+     * promptly without ever opening the app (even under aggressive OEM Doze).
+     */
+    public static void checkInBackgroundThrottled(Context ctx) {
+        if (ctx == null || !isAutoCheckEnabled(ctx)) {
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        try {
+            SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            long last = prefs.getLong(KEY_LAST_CHECK_TIME, 0L);
+            if (System.currentTimeMillis() - last < THROTTLED_CHECK_COOLDOWN_MS) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!sBgChecking.compareAndSet(false, true)) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    schedulePeriodicCheck(appCtx);
+                    UpdateResult res = checkForUpdates(appCtx);
+                    if (res.ok && res.hasUpdate) {
+                        showUpdateNotification(appCtx, res, false);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    sBgChecking.set(false);
+                }
+            }
+        }, "OP16HzBgUpd").start();
+    }
+
+    public static void ensureHeadsUpChannel(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                return;
+            }
+            try {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+            } catch (Throwable ignored) {
+            }
+            NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID,
+                "Обновления OP15/16 Hz Unlock (всплывающие)",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            ch.setDescription("Всплывающие уведомления о новых версиях модуля на GitHub");
+            ch.enableVibration(true);
+            ch.setShowBadge(true);
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(ch);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void showUpdateNotification(Context ctx, UpdateResult res, boolean force) {
         if (res == null || !res.ok || !res.hasUpdate) {
             return;
@@ -362,7 +433,12 @@ public final class GitHubUpdater {
         if (Build.VERSION.SDK_INT >= 33
             && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
-            return;
+            // Opportunistically self-grant POST_NOTIFICATIONS when Root is available
+            runSu("pm grant " + ctx.getPackageName() + " android.permission.POST_NOTIFICATIONS 2>/dev/null");
+            if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
         }
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         int notifyKey = (res.remoteCode > 0) ? res.remoteCode : res.remoteVersion.hashCode();
@@ -374,13 +450,7 @@ public final class GitHubUpdater {
         if (nm == null) {
             return;
         }
-        NotificationChannel ch = new NotificationChannel(
-            CHANNEL_ID,
-            "Обновления OP15/16 Hz Unlock",
-            NotificationManager.IMPORTANCE_DEFAULT
-        );
-        ch.setDescription("Уведомления о новых версиях модуля на GitHub");
-        nm.createNotificationChannel(ch);
+        ensureHeadsUpChannel(ctx);
 
         Intent openIntent = new Intent(ctx, SettingsActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -390,15 +460,37 @@ public final class GitHubUpdater {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String title = "Доступно обновление OP15/16 Hz Unlock v" + res.remoteVersion;
+        Intent installIntent = new Intent(ctx, SettingsActivity.class);
+        installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        installIntent.putExtra(EXTRA_FROM_NOTIF, true);
+        installIntent.putExtra(EXTRA_AUTO_INSTALL, true);
+        PendingIntent piInstall = PendingIntent.getActivity(
+            ctx, 2102, installIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        String title = "Вышла OP15/16 Hz Unlock v" + res.remoteVersion;
+        String shortText = "v" + res.localVersion + " → v" + res.remoteVersion + " · нажмите, чтобы обновиться";
         String summary = "v" + res.localVersion + " → v" + res.remoteVersion
-            + (res.changelog.isEmpty() ? "" : ": " + res.changelog);
+            + (res.changelog.isEmpty() ? "" : "\n" + res.changelog);
+        Notification.Action installAction = new Notification.Action.Builder(
+            null,
+            "⬇️ Установить v" + res.remoteVersion,
+            piInstall
+        ).build();
+
+        @SuppressWarnings("deprecation")
         Notification notif = new Notification.Builder(ctx, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_qs_hz)
             .setContentTitle(title)
-            .setContentText("v" + res.localVersion + " → v" + res.remoteVersion + " (нажмите, чтобы обновить)")
+            .setContentText(shortText)
             .setStyle(new Notification.BigTextStyle().bigText(summary))
+            .setCategory(Notification.CATEGORY_RECOMMENDATION)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
             .setContentIntent(pi)
+            .addAction(installAction)
             .setAutoCancel(true)
             .build();
 

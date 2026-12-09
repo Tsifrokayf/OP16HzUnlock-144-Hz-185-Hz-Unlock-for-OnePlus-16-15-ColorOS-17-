@@ -13,6 +13,7 @@ public class BootUpdateReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
             || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            GitHubUpdater.ensureHeadsUpChannel(context);
             GitHubUpdater.schedulePeriodicCheck(context);
             GitHubUpdater.scheduleBootOneShotCheck(context);
             SfVsyncPatcher.ensureAppliedAsync(context);

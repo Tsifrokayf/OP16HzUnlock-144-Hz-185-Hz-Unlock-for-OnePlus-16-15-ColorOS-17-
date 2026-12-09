@@ -70,6 +70,7 @@ public class SettingsActivity extends Activity {
     private Button mBtnReboot;
     private GitHubUpdater.UpdateResult mLatestResult = null;
     private boolean mBusy = false;
+    private boolean mPendingAutoInstall = false;
     private boolean mHas200HzUi = false;
 
     private final List<Button> mQuickRateButtons = new ArrayList<>();
@@ -136,10 +137,28 @@ public class SettingsActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2100);
         }
 
+        GitHubUpdater.ensureHeadsUpChannel(this);
         GitHubUpdater.schedulePeriodicCheck(this);
+        mPendingAutoInstall = getIntent() != null
+            && getIntent().getBooleanExtra(GitHubUpdater.EXTRA_AUTO_INSTALL, false);
         buildUi();
         refreshDeviceInfo();
         runUpdateCheck(false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(GitHubUpdater.EXTRA_AUTO_INSTALL, false)) {
+            mPendingAutoInstall = true;
+            if (mLatestResult != null && mLatestResult.ok && mLatestResult.hasUpdate && !mBusy) {
+                mPendingAutoInstall = false;
+                downloadAndInstallLatest();
+            } else {
+                runUpdateCheck(true);
+            }
+        }
     }
 
     @Override
@@ -276,7 +295,7 @@ public class SettingsActivity extends Activity {
         swRow.setOrientation(LinearLayout.HORIZONTAL);
         swRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView swLbl = new TextView(this);
-        swLbl.setText("Автопроверка обновлений (раз в сутки)");
+        swLbl.setText("Всплывающие уведомления об обновлениях (в фоне)");
         swLbl.setTextColor(TEXT_MAIN);
         swLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         swLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2006,7 +2025,12 @@ public class SettingsActivity extends Activity {
                             }
                             mBtnInstall.setText("⬇️ Скачать и установить v" + res.remoteVersion);
                             mBtnInstall.setVisibility(View.VISIBLE);
+                            if (mPendingAutoInstall) {
+                                mPendingAutoInstall = false;
+                                downloadAndInstallLatest();
+                            }
                         } else {
+                            mPendingAutoInstall = false;
                             mTvUpdateState.setTextColor(0xFF93C5FD);
                             mTvUpdateState.setText(
                                 "✓ Установлена актуальная версия v" + res.localVersion

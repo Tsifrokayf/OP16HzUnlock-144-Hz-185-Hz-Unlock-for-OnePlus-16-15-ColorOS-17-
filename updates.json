@@ -5,5 +5,5 @@
   "updated_at": "2026-12-10",
   "file": "OP16HzUnlock-2.11.apk",
   "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.11/OP16HzUnlock-2.11.apk",
-  "changelog": "Точный фикс автовыбора «System Framework (system_server)» в Vector v2.2+ и LSPosed v2.2.2+: в xposed_scope для legacy-модулей указан android, благодаря чему кнопка «Выбрать рекомендуемые» сразу выделяет ровно System Framework (system_server) и Настройки (com.android.settings). Полностью устраняет сбросы 165 → 120 Гц и включает все частоты 120/144/165/185/200 Гц."
+  "changelog": "Точный фикс автовыбора «System Framework (system_server)» в Vector v2.2+ и LSPosed v2.2.2+ (кнопка «Выбрать рекомендуемые» сразу выделяет ровно System Framework и Настройки), плюс всплывающие (heads-up) уведомления о новых версиях в фоне с кнопкой «Установить» (проверка каждые 4 часа + при открытии шторки раз в 30 мин, без открытия приложения)."
 }

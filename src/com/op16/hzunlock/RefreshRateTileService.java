@@ -342,11 +342,13 @@ public class RefreshRateTileService extends TileService {
         } catch (Throwable ignored) {
         }
         String pkg = ctx.getPackageName();
+        String grantCmd = "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
+            + "pm grant " + pkg + " android.permission.POST_NOTIFICATIONS 2>/dev/null; ";
         String cmd = (hz >= 120)
-            ? ("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
+            ? (grantCmd
                 + "settings put --user 0 secure choice_mode_rate " + hz
                 + " && settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode)
-            : ("pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
+            : (grantCmd
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
         if (ok && hz == 200) {
@@ -427,6 +429,7 @@ public class RefreshRateTileService extends TileService {
         mOptimisticUntilMs = 0L;
         refreshTileVisuals(-1);
         registerSettingsObserver();
+        GitHubUpdater.checkInBackgroundThrottled(this);
     }
 
     @Override
