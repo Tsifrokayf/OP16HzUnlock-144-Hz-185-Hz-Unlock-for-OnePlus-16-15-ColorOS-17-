@@ -1032,29 +1032,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     return SYNC_OK_ALREADY;
                 }
 
-                // 2-step 70 ms ramp via midpoint 0xEE (5.70 ms, -5.6% / -5.4%):
-                // keeps VSyncPredictor's 6-sample sliding window inside +/-0.28 frame ordinal margin
-                // on both 165 -> 185.5 and 185.5 -> 165 transitions with zero bounce.
-                // Restore Page 0x00 BEFORE sleeping so normal brightness/ADFR commands never hit Page 0x22!
-                if (!curD9.startsWith(D9_PREFIX_MID)) {
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_SET_D9_MID);
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_PAGE_00);
-                    page22Entered = false;
-                    try {
-                        Thread.sleep(70L);
-                    } catch (InterruptedException ignored) {
-                    }
-                    if (!isPanelPowerOn()) {
-                        return SYNC_NOT_READY;
-                    }
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_0A);
-                    if (!normalizeHex(readSysfs(PATH_WRITE_PANEL_REG)).startsWith("9c")) {
-                        return SYNC_NOT_READY;
-                    }
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_PAGE_22);
-                    page22Entered = true;
-                }
-
+                // Direct atomic write inside Page 0x22 -> Page 0x00 (v2.13 VSyncPredictor N=4 converges
+                // any jump within [-14%, +19%] directly in ~16 ms with zero ordinal wrap and zero bounce)
                 String targetCmd = enable185Hz ? CMD_SET_D9_185HZ : CMD_SET_D9_STOCK;
                 String targetExact = enable185Hz ? D9_EXACT_185HZ : D9_EXACT_STOCK;
                 writeSysfs(PATH_WRITE_PANEL_REG, targetCmd);
@@ -1592,7 +1571,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.12)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.13)...");
 
         try {
             Class<?> coreCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateCore", cl);
@@ -2319,9 +2298,33 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             if (shouldUpgrade || shouldClamp) {
                                 String reqSrc = (String) XposedHelpers.getObjectField(vote, "mRequestSource");
                                 int capModeId = hzToRateIndex(Math.round(effectiveCapHz));
-                                Object adjusted = (reqSrc != null)
-                                    ? XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Float.valueOf(effectiveCapHz), reqSrc)
-                                    : XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Integer.valueOf(capModeId));
+                                Object adjusted = null;
+                                if (reqSrc != null) {
+                                    try {
+                                        adjusted = XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Float.valueOf(effectiveCapHz), reqSrc);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                if (adjusted == null) {
+                                    try {
+                                        adjusted = XposedHelpers.callStaticMethod(voteCls, "forRefreshRate", Integer.valueOf(capModeId));
+                                    } catch (Throwable ignored) {
+                                    }
+                                    if (adjusted != null) {
+                                        try {
+                                            float adjHz = XposedHelpers.getFloatField(adjusted, "mRefreshRate");
+                                            if (Math.abs(adjHz - effectiveCapHz) > 1.0f) {
+                                                Object byFloat = XposedHelpers.callStaticMethod(
+                                                    voteCls, "forRefreshRate", Float.valueOf(effectiveCapHz), reqSrc
+                                                );
+                                                if (byFloat != null) {
+                                                    adjusted = byFloat;
+                                                }
+                                            }
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                }
                                 if (adjusted != null) {
                                     param.args[1] = adjusted;
                                 }
@@ -2340,7 +2343,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.12)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.13)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

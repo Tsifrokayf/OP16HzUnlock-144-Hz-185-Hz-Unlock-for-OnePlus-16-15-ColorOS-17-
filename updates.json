@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.12",
-  "versionCode": 21,
+  "version": "2.13",
+  "versionCode": 22,
   "updated_at": "2026-12-10",
-  "file": "OP16HzUnlock-2.12.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.12/OP16HzUnlock-2.12.apk",
-  "changelog": "Системлесс DDIC-разгон до 185 Гц (185.5 Гц · 5.39 мс · P22 0xD9 = 00 e1 · ERR=0) для OnePlus 15 (панель AA601, panel_id 98 04 01) без прошивки DTBO! Включает плавный 2-шаговый переход 165 ↔ 185 Гц (70 мс через 0xEE), автовосстановление после сна/AOD, автоматический RAM-фикс плавности SurfaceFlinger VSyncPredictor (и KSU service.d), поддержку 185 Гц в штатных Настройках, плитке шторки, Автовыборе и энергосбережении (при наличии кастомного OC DTBO 185+ Гц используется нативный DRM без DDIC OC). Все функции OnePlus 16 (200 Гц OC + RAM-фикс) и LTPO 165 → 1 Гц полностью сохранены."
+  "file": "OP16HzUnlock-2.13.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.13/OP16HzUnlock-2.13.apk",
+  "changelog": "Критический фикс стабильности VSyncPredictor RAM-патчера (v2) для OnePlus 15 (185 Гц) и OnePlus 16 (200 Гц): 1) возвращена полная штатная защита validate() для 60/90/120/144 Гц (убрано отравление 120 Гц в 133/100 Гц и пропуски на переключениях/ADFR); 2) окно регрессии и минимум сэмплов уменьшены до N=4 (3 интервала) — прямой переход 165 ↔ 185.5 Гц (и 185 ↔ 199.7 Гц) больше не заворачивается в 6.34 мс, мгновенно сходится за ~16 мс без аттракторов и без задержек; 3) автоматическое обновление старого v2.12 RAM-патча и скрипта service.d на лету при открытии модуля."
 }

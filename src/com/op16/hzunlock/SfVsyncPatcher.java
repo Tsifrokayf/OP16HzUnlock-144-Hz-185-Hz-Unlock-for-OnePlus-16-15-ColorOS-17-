@@ -127,7 +127,10 @@ public final class SfVsyncPatcher {
     }
 
     private static boolean checkBootServiceInstalled() {
-        String out = GitHubUpdater.runSu("[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && echo YES || echo NO");
+        String out = GitHubUpdater.runSu(
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.13' "
+                + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
+        );
         return out.startsWith("OK:") && out.contains("YES");
     }
 
@@ -151,7 +154,7 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock — auto-apply SurfaceFlinger VSyncPredictor RAM patch (OP16 200 Hz / OP15 185 Hz)\n"
+                + "# OP16HzUnlock v2.13 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
@@ -175,6 +178,10 @@ public final class SfVsyncPatcher {
                 + "            98\\ 04\\ 01*)\n"
                 + "              if [ \"$cur_id\" = '5' ]; then\n"
                 + "                service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
+                + "              elif [ \"$cur_id\" = '1' ]; then\n"
+                + "                service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
+                + "              elif [ \"$cur_id\" = '4' ]; then\n"
+                + "                service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 4 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
                 + "              fi\n"
                 + "              ;;\n"
                 + "          esac\n"
@@ -235,7 +242,9 @@ public final class SfVsyncPatcher {
             + "if [ \"$cur_id\" = '6' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
             + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
             + "98\\ 04\\ 01*) "
-            + "if [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
+            + "if [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
+            + "elif [ \"$cur_id\" = '1' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
+            + "elif [ \"$cur_id\" = '4' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 4 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
             + "esac "
             + ";; esac; "
             + "fi; exit $rc";

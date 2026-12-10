@@ -931,9 +931,11 @@ public class SettingsActivity extends Activity {
             @Override
             public void run() {
                 SfVsyncPatcher.Result res = SfVsyncPatcher.queryStatus(SettingsActivity.this);
+                boolean needUpgrade = (res.state == SfVsyncPatcher.State.PARTIAL)
+                    || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled);
                 boolean wantAuto = autoApplyIfNeeded
                     && SfVsyncPatcher.isEnabled(SettingsActivity.this)
-                    && (mQuickRateHz == softOc || mAutoTargetHz == softOc || mPowerSaveHz == softOc);
+                    && (needUpgrade || mQuickRateHz == softOc || mAutoTargetHz == softOc || mPowerSaveHz == softOc);
                 if (wantAuto && (res.state == SfVsyncPatcher.State.STOCK
                     || res.state == SfVsyncPatcher.State.PARTIAL
                     || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled))) {
