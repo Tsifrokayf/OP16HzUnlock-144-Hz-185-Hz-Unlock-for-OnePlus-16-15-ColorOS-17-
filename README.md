@@ -12,10 +12,10 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
   - Daily & post-boot update checks directly against this repository's [`updates.json`](updates.json) & GitHub Releases API, with Android notifications + changelog.
   - One-tap download & install via `su` (or standard Android `PackageInstaller` without granting Root to the module) + safe **`ksud soft-reboot`** button.
   - Live display diagnostics + **"Copy panel dump (OP15/OP16)"** button for easy troubleshooting and DT timing collection.
-- **Universal OnePlus 15 & OnePlus 16 support (v2.0)** — dynamically reads all hardware/DRM modes from `Display.getSupportedModes()` and resolves `rateId ↔ Hz` via `OplusRefreshRateUtils` (no hardcoded IDs or fake modes):
-  - **Stock OnePlus 15 (`165 Hz`):** unlocks **120 / 144 / 165 Hz** globally across all apps (supports both ColorOS 16/17 dropdown UI and ColorOS 16 builds without the sub-dropdown).
-  - **Overclocked OnePlus 15 (DTBO `185 Hz` / `195 Hz` / any custom `>165 Hz`):** automatically detects custom DTBO modes from `Display.getSupportedModes()`, registers them inside `OplusRefreshRateUtils` (`185 → id 8`, custom rates like `195 Hz → id 9+`, safe `getSettingModeIndex → 4`), exposes them directly in ColorOS Settings, and unlocks them system-wide.
-  - **OnePlus 16 (`PYB110`, panel `AA688`, `panel_id = 5c 04 00`):** unlocks **120 / 144 / 165 / 185 Hz** + adds a **systemless 200 Hz DDIC overclock** (`P22 0xD8 = 00 dd 00 10 24 1a 15` → **199.7 Hz / 5.008 ms**, **0 dropped frames** in native UFO test, automatic restore after sleep/AOD, and `TouchIdle` pause while 200 Hz is active). On OnePlus 15 and other panels, `write_panel_reg` is never touched.
+- **Universal OnePlus 15 & OnePlus 16 support (v2.0–v2.12)** — dynamically reads all hardware/DRM modes from `Display.getSupportedModes()` and resolves `rateId ↔ Hz` via `OplusRefreshRateUtils` (no hardcoded IDs or fake modes):
+  - **Stock OnePlus 15 (`CPH2747` / `PLK110`, panel `AA601`, `panel_id = 98 04 01`):** unlocks **120 / 144 / 165 Hz**, systemless **LTPO 165 → 1 Hz** (ADFR XML) + **systemless 185 Hz DDIC overclock** (`P22 0xD9 = 00 e1 11 10 30 18 18` → **185.5 Hz / 5.39 ms**, `ERR=0`, smooth 2-step `0xEE → 0xE1` ramp, wake/AOD restore, and runtime `VSyncPredictor` RAM fix) without flashing `dtbo`.
+  - **Overclocked OnePlus 15 (DTBO `185 Hz` / `195 Hz` / any custom `>165 Hz`):** automatically detects custom DTBO modes from `Display.getSupportedModes()`, registers them inside `OplusRefreshRateUtils` (`185 → id 8`, custom rates like `195 Hz → id 9+`, safe `getSettingModeIndex → 4`), exposes them directly in ColorOS Settings, and unlocks them system-wide (automatically bypassing DDIC OC when native ≥185 Hz DRM is present).
+  - **OnePlus 16 (`PYB110`, panel `AA688`, `panel_id = 5c 04 00`):** unlocks **120 / 144 / 165 / 185 Hz** + **systemless 200 Hz DDIC overclock** (`P22 0xD8 = 00 dd 00 10 24 1a 15` → **199.7 Hz / 5.008 ms**, **0 dropped frames** in native UFO test, wake/AOD restore, `TouchIdle` pause, and runtime `VSyncPredictor` RAM fix). On unknown panels, `write_panel_reg` is never touched.
 - **Anti-flicker & zero swipe-up drops (v1.3–v1.5)** — hooks `OplusRefreshRatePolicyImpl.getLauncherRateId(int)` and `OplusRefreshRateCore.updateVoteLocked` for `PRIORITY_START_ANIMATION_BOOST (90)`, `PRIORITY_LAUNCHER_REQUEST (85)`, and `PRIORITY_ANIMATION_BOOST (40)` so swiping up, returning to Launcher, or opening Google Search no longer drops `185/200 → 165 → 185/200 Hz` (or `165 → 120 → 165 Hz`) causing OLED brightness jumps.
 - **Raised thermal threshold & 120 Hz minimum floor (v1.7)** — replaces ColorOS's aggressive `39–43 °C → 120 / 90 Hz` drops with:
   - **`< 45.0 °C`** (release `< 43.5 °C`, `1.5 °C` hysteresis): holds full selected refresh rate (`144 / 165 / 185 / 195 / 199.7 Hz`);
@@ -48,7 +48,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.11.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.12.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable the recommended targets in Scope:
    - **System Framework** (`system_server` on Vector v2.2+ / LSPosed v2.2.2+, and/or **System Framework / Android System** `system`)

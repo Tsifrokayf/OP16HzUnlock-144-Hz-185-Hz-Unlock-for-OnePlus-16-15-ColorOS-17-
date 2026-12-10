@@ -151,10 +151,11 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock — auto-apply SurfaceFlinger VSyncPredictor 200 Hz RAM patch\n"
+                + "# OP16HzUnlock — auto-apply SurfaceFlinger VSyncPredictor RAM patch (OP16 200 Hz / OP15 185 Hz)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
-                + "grep -qi '^5c 04 00' /sys/kernel/oplus_display/panel_id 2>/dev/null || exit 0\n"
+                + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
+                + "case \"$PID\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*) ;; *) exit 0 ;; esac\n"
                 + "(\n"
                 + "  i=0\n"
                 + "  while [ \"$i\" -lt 30 ]; do\n"
@@ -163,11 +164,20 @@ public final class SfVsyncPatcher {
                 + "      case \"$out\" in\n"
                 + "        *APPLIED*)\n"
                 + "          cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p')\n"
-                + "          if [ \"$cur_id\" = '6' ]; then\n"
-                + "            service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
-                + "          elif [ \"$cur_id\" = '13' ]; then\n"
-                + "            service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
-                + "          fi\n"
+                + "          case \"$PID\" in\n"
+                + "            5c\\ 04\\ 00*|5C\\ 04\\ 00*)\n"
+                + "              if [ \"$cur_id\" = '6' ]; then\n"
+                + "                service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
+                + "              elif [ \"$cur_id\" = '13' ]; then\n"
+                + "                service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
+                + "              fi\n"
+                + "              ;;\n"
+                + "            98\\ 04\\ 01*)\n"
+                + "              if [ \"$cur_id\" = '5' ]; then\n"
+                + "                service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
+                + "              fi\n"
+                + "              ;;\n"
+                + "          esac\n"
                 + "          exit 0\n"
                 + "          ;;\n"
                 + "        *ALREADY_PATCHED*)\n"
@@ -207,8 +217,8 @@ public final class SfVsyncPatcher {
      * ring buffer shrinks immediately to the patched 6-sample window.
      */
     public static Result applyPatch(Context ctx, boolean installBootService) {
-        if (!RefreshRateTileService.isOp16200HzCapable(ctx)) {
-            return new Result(State.UNSUPPORTED, false, "Not OP16 AA688");
+        if (!RefreshRateTileService.isDdicOcCapable(ctx)) {
+            return new Result(State.UNSUPPORTED, false, "Panel does not use DDIC OC");
         }
         String bin = resolveBinaryPath(ctx);
         if (bin == null) {
@@ -218,9 +228,15 @@ public final class SfVsyncPatcher {
         String cmd = "out=$(" + shQuote(bin) + " --apply 2>&1); rc=$?; echo \"$out\"; "
             + "if [ $rc -eq 0 ]; then "
             + "case \"$out\" in *APPLIED*) "
+            + "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
             + "cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p'); "
+            + "case \"$pid_p\" in "
+            + "5c\\ 04\\ 00*|5C\\ 04\\ 00*) "
             + "if [ \"$cur_id\" = '6' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
-            + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi "
+            + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
+            + "98\\ 04\\ 01*) "
+            + "if [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
+            + "esac "
             + ";; esac; "
             + "fi; exit $rc";
 
@@ -258,7 +274,7 @@ public final class SfVsyncPatcher {
     }
 
     public static void ensureAppliedAsync(final Context ctx) {
-        if (ctx == null || !RefreshRateTileService.isOp16200HzCapable(ctx) || !isEnabled(ctx)) {
+        if (ctx == null || !RefreshRateTileService.isDdicOcCapable(ctx) || !isEnabled(ctx)) {
             return;
         }
         final Context appCtx = ctx.getApplicationContext();

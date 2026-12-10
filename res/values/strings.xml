@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">OP15/16 Hz Unlock</string>
     <string name="qs_tile_label">Частота Гц</string>
-    <string name="xposed_desc">Универсальный анлок 144/165/185/195+ Гц (и 200 Гц DDIC OC на OP16) для OnePlus 15/16 + плитка в шторке + автообновление с GitHub</string>
+    <string name="xposed_desc">Универсальный анлок 144/165/185/195+ Гц + системлесс DDIC OC (185 Гц на OP15 / 200 Гц на OP16) + LTPO 1 Гц + плитка шторки + автообновление</string>
     <string-array name="xposed_scope">
         <item>android</item>
         <item>com.android.settings</item>

@@ -56,6 +56,7 @@ import java.util.concurrent.Executors;
 public class RefreshRateTileService extends TileService {
     public static final String PREFS_NAME = "op16hz_prefs";
     public static final String PREF_PANEL_IS_AA688 = "panel_is_aa688";
+    public static final String PREF_PANEL_IS_AA601 = "panel_is_aa601";
     public static final String PREF_QS_TAP_MODE = "qs_tile_tap_mode_v2";
     public static final String PREF_QS_CYCLE_RATES = "qs_tile_cycle_rates";
     public static final int TAP_MODE_PICKER = 0;
@@ -213,6 +214,13 @@ public class RefreshRateTileService extends TileService {
         }
     }
 
+    public static int rateHzToColorOsMode(Context ctx, int hz) {
+        if (hz == 185 && isOp15185HzCapable(ctx)) {
+            return 7;
+        }
+        return rateHzToColorOsMode(hz);
+    }
+
     public static int getMaxSupportedDrmHz(Context ctx) {
         int maxHz = 165;
         if (ctx == null) {
@@ -257,6 +265,43 @@ public class RefreshRateTileService extends TileService {
         return "PYB110".equalsIgnoreCase(model) || "OP64E1L1".equalsIgnoreCase(device);
     }
 
+    public static boolean isOp15185HzCapable(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        // Only for stock 165 Hz DRM panels (if custom OC DTBO already exposes native 185+ Hz, use native DRM)
+        int maxDrm = getMaxSupportedDrmHz(ctx);
+        if (maxDrm < 160 || maxDrm >= 180) {
+            return false;
+        }
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            if (sp.contains(PREF_PANEL_IS_AA601)) {
+                return sp.getBoolean(PREF_PANEL_IS_AA601, false);
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public static int getSoftOcHz(Context ctx) {
+        if (isOp16200HzCapable(ctx)) {
+            return 200;
+        }
+        if (isOp15185HzCapable(ctx)) {
+            return 185;
+        }
+        return 0;
+    }
+
+    public static boolean isDdicOcCapable(Context ctx) {
+        return getSoftOcHz(ctx) > 0;
+    }
+
+    public static String getSoftOcRealHzText(int softOcHz) {
+        return (softOcHz == 200) ? "199.7 Гц" : "185.5 Гц";
+    }
+
     public static List<Integer> getAllQuickRates(Context ctx) {
         List<Integer> opts = new ArrayList<>();
         opts.add(Integer.valueOf(0));
@@ -285,8 +330,9 @@ public class RefreshRateTileService extends TileService {
             opts.add(Integer.valueOf(144));
             opts.add(Integer.valueOf(165));
         }
-        if (isOp16200HzCapable(ctx) && !opts.contains(Integer.valueOf(200))) {
-            opts.add(Integer.valueOf(200));
+        int softOc = getSoftOcHz(ctx);
+        if (softOc > 0 && !opts.contains(Integer.valueOf(softOc))) {
+            opts.add(Integer.valueOf(softOc));
         }
         return opts;
     }
@@ -312,7 +358,7 @@ public class RefreshRateTileService extends TileService {
                 return 144;
             }
             if (mode == 7) {
-                return 165;
+                return (choice == 185 && isOp15185HzCapable(ctx)) ? 185 : 165;
             }
             if (mode == 8) {
                 return (choice == 200 && isOp16200HzCapable(ctx)) ? 200 : 185;
@@ -328,14 +374,16 @@ public class RefreshRateTileService extends TileService {
      * otherwise via Root (su) and opportunistically self-grants WRITE_SECURE_SETTINGS for future instant taps.
      */
     public static boolean applyRateSync(Context ctx, int hz) {
-        int mode = rateHzToColorOsMode(hz);
+        int mode = rateHzToColorOsMode(ctx, hz);
+        int softOc = getSoftOcHz(ctx);
+        boolean isSoftOc = (softOc > 0 && hz == softOc);
         try {
             ContentResolver cr = ctx.getContentResolver();
             if (hz >= 120) {
                 Settings.Secure.putInt(cr, "choice_mode_rate", hz);
             }
             Settings.Secure.putInt(cr, "oplus_customize_screen_refresh_rate", mode);
-            if (hz == 200) {
+            if (isSoftOc) {
                 SfVsyncPatcher.ensureAppliedAsync(ctx);
             }
             return true;
@@ -351,7 +399,7 @@ public class RefreshRateTileService extends TileService {
             : (grantCmd
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
-        if (ok && hz == 200) {
+        if (ok && isSoftOc) {
             SfVsyncPatcher.ensureAppliedAsync(ctx);
         }
         return ok;
@@ -388,7 +436,8 @@ public class RefreshRateTileService extends TileService {
             c.drawRoundRect(rect, 18f, 18f, borderPaint);
 
             String topTxt = (hz == 0) ? "AUTO" : String.valueOf(hz);
-            String botTxt = (hz == 200) ? "Hz OC" : "Hz";
+            int softOc = getSoftOcHz(ctx);
+            String botTxt = (softOc > 0 && hz == softOc) ? "Hz OC" : "Hz";
 
             Paint mainPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
             mainPaint.setColor(Color.WHITE);
@@ -512,18 +561,19 @@ public class RefreshRateTileService extends TileService {
         } catch (Throwable ignored) {
         }
 
+        int softOc = getSoftOcHz(this);
         String label;
         String subtitle;
         int state;
         if (cur == 0) {
             label = (autoTarget > 0) ? ("Авто · " + autoTarget) : "Авто Гц";
-            subtitle = (autoTarget == 200)
-                ? "DDIC 200 Гц · LTPO 1 Гц"
+            subtitle = (softOc > 0 && autoTarget == softOc)
+                ? ("DDIC " + softOc + " Гц · LTPO 1 Гц")
                 : (autoTarget > 0 ? ("До " + autoTarget + " Гц · LTPO 1 Гц") : "Штатно · LTPO 1 Гц");
             state = Tile.STATE_ACTIVE;
-        } else if (cur == 200) {
-            label = "200 Гц OC";
-            subtitle = "DDIC 199.7 Гц";
+        } else if (softOc > 0 && cur == softOc) {
+            label = softOc + " Гц OC";
+            subtitle = "DDIC " + getSoftOcRealHzText(softOc);
             state = Tile.STATE_ACTIVE;
         } else if (cur == 60) {
             label = "60 Гц";
@@ -620,7 +670,7 @@ public class RefreshRateTileService extends TileService {
         final Runnable onDismiss,
         final Runnable onOpenSettings
     ) {
-        boolean has200 = isOp16200HzCapable(ctx);
+        final int softOc = getSoftOcHz(ctx);
         int curHz = readCurrentQuickRate(ctx);
         List<Integer> opts = getAllQuickRates(ctx);
 
@@ -630,16 +680,19 @@ public class RefreshRateTileService extends TileService {
         card.setPadding(dp(ctx, 18), dp(ctx, 16), dp(ctx, 18), dp(ctx, 16));
 
         TextView title = new TextView(ctx);
-        title.setText(has200 ? "🚀 Частота экрана (до 200 Гц OC)" : "🚀 Частота экрана");
+        title.setText(softOc > 0 ? ("🚀 Частота экрана (до " + softOc + " Гц OC)") : "🚀 Частота экрана");
         title.setTextColor(TEXT_MAIN);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(title);
 
         TextView sub = new TextView(ctx);
-        String curTxt = (curHz == 0) ? "Автовыбор (LTPO 1 Гц)" : (curHz == 200 ? "200 Гц DDIC OC (199.7 Гц)" : (curHz + " Гц"));
+        boolean curIsOc = (softOc > 0 && curHz == softOc);
+        String curTxt = (curHz == 0)
+            ? "Автовыбор (LTPO 1 Гц)"
+            : (curIsOc ? (softOc + " Гц DDIC OC (" + getSoftOcRealHzText(softOc) + ")") : (curHz + " Гц"));
         sub.setText("Сейчас: " + curTxt);
-        sub.setTextColor(curHz == 200 ? 0xFFFCA5A5 : TEXT_MUTED);
+        sub.setTextColor(curIsOc ? 0xFFFCA5A5 : TEXT_MUTED);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -667,7 +720,7 @@ public class RefreshRateTileService extends TileService {
             }
             final int val = opts.get(i).intValue();
             boolean sel = (val == curHz);
-            boolean isOc = (val == 200);
+            final boolean isOc = (softOc > 0 && val == softOc);
             int bg = sel ? (isOc ? ACCENT_RED : ACCENT_BLUE) : BTN_DARK;
             int border = sel ? (isOc ? 0xFFFB7185 : 0xFF60A5FA) : (isOc ? 0xFF7F1D1D : BORDER_CARD);
 
@@ -706,7 +759,9 @@ public class RefreshRateTileService extends TileService {
                                     if (ok) {
                                         String msg = (val == 0)
                                             ? "Частота: Автовыбор"
-                                            : (val == 200 ? "Частота: 200 Гц DDIC OC (199.7 Гц)" : ("Частота: " + val + " Гц"));
+                                            : (isOc
+                                                ? ("Частота: " + val + " Гц DDIC OC (" + getSoftOcRealHzText(val) + ")")
+                                                : ("Частота: " + val + " Гц"));
                                         showSingleToast(appCtx, msg, Toast.LENGTH_SHORT);
                                     } else {
                                         showSingleToast(appCtx, "Нужен Root (su) для смены частоты экрана", Toast.LENGTH_LONG);
