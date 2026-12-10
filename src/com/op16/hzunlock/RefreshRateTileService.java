@@ -72,6 +72,7 @@ public class RefreshRateTileService extends TileService {
 
     private static final ExecutorService APPLY_EXEC = Executors.newSingleThreadExecutor();
     private static volatile Toast sActiveToast = null;
+    private static volatile long sLastShadePatchCheckMs = 0L;
 
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private ContentObserver mObserver;
@@ -376,15 +377,16 @@ public class RefreshRateTileService extends TileService {
     public static boolean applyRateSync(Context ctx, int hz) {
         int mode = rateHzToColorOsMode(ctx, hz);
         int softOc = getSoftOcHz(ctx);
-        boolean isSoftOc = (softOc > 0 && hz == softOc);
+        boolean touchesDdicBase = (softOc == 185 && (hz == 185 || hz == 165 || hz == 144))
+            || (softOc == 200 && (hz == 200 || hz == 185));
         try {
             ContentResolver cr = ctx.getContentResolver();
             if (hz >= 120) {
                 Settings.Secure.putInt(cr, "choice_mode_rate", hz);
             }
             Settings.Secure.putInt(cr, "oplus_customize_screen_refresh_rate", mode);
-            if (isSoftOc) {
-                SfVsyncPatcher.ensureAppliedAsync(ctx);
+            if (touchesDdicBase) {
+                SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 380L);
             }
             return true;
         } catch (Throwable ignored) {
@@ -399,8 +401,8 @@ public class RefreshRateTileService extends TileService {
             : (grantCmd
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
-        if (ok && isSoftOc) {
-            SfVsyncPatcher.ensureAppliedAsync(ctx);
+        if (ok && touchesDdicBase) {
+            SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 380L);
         }
         return ok;
     }
@@ -479,6 +481,11 @@ public class RefreshRateTileService extends TileService {
         refreshTileVisuals(-1);
         registerSettingsObserver();
         GitHubUpdater.checkInBackgroundThrottled(this);
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastShadePatchCheckMs > 60_000L) {
+            sLastShadePatchCheckMs = now;
+            SfVsyncPatcher.ensureAppliedAsync(this);
+        }
     }
 
     @Override

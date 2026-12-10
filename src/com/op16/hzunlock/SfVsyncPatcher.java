@@ -128,7 +128,7 @@ public final class SfVsyncPatcher {
 
     private static boolean checkBootServiceInstalled() {
         String out = GitHubUpdater.runSu(
-            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.13' "
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.14' "
                 + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
         );
         return out.startsWith("OK:") && out.contains("YES");
@@ -154,7 +154,7 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock v2.13 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
+                + "# OP16HzUnlock v2.14 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
@@ -283,6 +283,20 @@ public final class SfVsyncPatcher {
     }
 
     public static void ensureAppliedAsync(final Context ctx) {
+        ensureAppliedAndFlushAsync(ctx, false, 0L);
+    }
+
+    /**
+     * Ensures the SurfaceFlinger VSyncPredictor RAM patch is active and, when {@code flushAfterDdicSwitch}
+     * is true, runs a single resolution-safe 80 ms mode reset + immediate release (-1) after {@code delayMs}
+     * (once DdicOverclockController has written P22 0xD9/0xD8) so SurfaceFlinger immediately re-calibrates
+     * to the new hardware TE (5.39 ms <-> 6.04 ms on OP15 or 5.01 ms <-> 5.41 ms on OP16) even on static UI.
+     */
+    public static void ensureAppliedAndFlushAsync(
+        final Context ctx,
+        final boolean flushAfterDdicSwitch,
+        final long delayMs
+    ) {
         if (ctx == null || !RefreshRateTileService.isDdicOcCapable(ctx) || !isEnabled(ctx)) {
             return;
         }
@@ -291,9 +305,25 @@ public final class SfVsyncPatcher {
             @Override
             public void run() {
                 try {
+                    if (delayMs > 0L) {
+                        Thread.sleep(delayMs);
+                    }
                     Result st = queryStatus(appCtx);
                     if (st.state == State.STOCK || st.state == State.PARTIAL || (st.state == State.PATCHED && !st.bootServiceInstalled)) {
                         applyPatch(appCtx, true);
+                    } else if (st.state == State.PATCHED && flushAfterDdicSwitch) {
+                        String flushCmd =
+                            "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
+                                + "cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p'); "
+                                + "case \"$pid_p\" in "
+                                + "5c\\ 04\\ 00*|5C\\ 04\\ 00*) "
+                                + "if [ \"$cur_id\" = '6' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
+                                + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
+                                + "98\\ 04\\ 01*) "
+                                + "if [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
+                                + "elif [ \"$cur_id\" = '4' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 4 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
+                                + "esac";
+                        GitHubUpdater.runSu(flushCmd);
                     }
                 } catch (Throwable ignored) {
                 }

@@ -1028,12 +1028,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 if (enable185Hz && curD9.startsWith(D9_EXACT_185HZ)) {
                     return SYNC_OK_ALREADY;
                 }
-                if (!enable185Hz && curD9.startsWith(D9_EXACT_STOCK)) {
-                    return SYNC_OK_ALREADY;
-                }
-
-                // Direct atomic write inside Page 0x22 -> Page 0x00 (v2.13 VSyncPredictor N=4 converges
-                // any jump within [-14%, +19%] directly in ~16 ms with zero ordinal wrap and zero bounce)
+                // NOTE: On AA601 (98 04 01), r d9 7 can read back stock "00 fc" even while "00 e1"
+                // (5.39 ms) is still actively latched in the DDIC timing counter. Never skip the
+                // revert write when enable185Hz == false, otherwise 00 e1 leaks into 144/165 Hz!
                 String targetCmd = enable185Hz ? CMD_SET_D9_185HZ : CMD_SET_D9_STOCK;
                 String targetExact = enable185Hz ? D9_EXACT_185HZ : D9_EXACT_STOCK;
                 writeSysfs(PATH_WRITE_PANEL_REG, targetCmd);
@@ -1077,7 +1074,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 ctrl = new DdicOverclockController(appCtx);
                 ctrl.start();
                 sDdicController = ctrl;
-                syncTouchIdlePause(sWantDdicOc);
+                syncTouchIdlePause(shouldPauseTouchIdle());
                 XposedBridge.log(TAG + "DdicOverclockController initialized (wantOc=" + sWantDdicOc
                     + ", softOcHz=" + getSoftDdicOcHz(appCtx) + ")");
             } catch (Throwable t) {
@@ -1087,6 +1084,18 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 XposedBridge.log(TAG + "DdicOverclockController init failed: " + t);
             }
         }
+    }
+
+    private static boolean shouldPauseTouchIdle() {
+        if (sWantDdicOc) {
+            return true;
+        }
+        // On OnePlus 15 (AA601), 144 Hz (mode=4) has no hardware ADFR (tbl=[]), so TouchIdle
+        // conflicts with min_refresh_rate=144.0 and can drop rendering to 72 Hz (144/2) after release.
+        return isAA601Panel()
+            && sSettingMode == 4
+            && getActiveCapHz() <= 0.0f
+            && (!sPowerSaveActive || sPowerSaveHz == -1);
     }
 
     private static void syncTouchIdlePause(boolean pause) {
@@ -1436,7 +1445,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         @Override
                         public void run() {
                             mPendingSettingsSync = null;
-                            boolean force = "settings_observer".equals(reason);
+                            boolean force = "settings_observer".equals(reason)
+                                || "updatePeakRefreshRate".equals(reason);
                             handleSettingsSync(reason, force);
                         }
                     };
@@ -1448,7 +1458,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         private void handleSettingsSync(String reason, boolean forceCheck) {
             boolean want = isDdicOcRequested(mResolver);
             sWantDdicOc = want;
-            syncTouchIdlePause(want);
+            syncTouchIdlePause(shouldPauseTouchIdle());
             if (isUnlockedHighMode(sSettingMode) && (sHighTempCapHz > 0.0f || sLastRawHighTempStatus > 0)) {
                 reevaluateHighTempVote(reason);
             }
@@ -1485,7 +1495,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         private void onDisplayWake(final String source) {
             boolean want = isDdicOcRequested(mResolver);
             sWantDdicOc = want;
-            syncTouchIdlePause(want);
+            syncTouchIdlePause(shouldPauseTouchIdle());
             if (!want && !mNeedRevertOnWake) {
                 mDdic200Active = false;
                 return;
@@ -1571,7 +1581,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.13)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.14)...");
 
         try {
             Class<?> coreCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateCore", cl);
@@ -2070,7 +2080,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     sExternalRrMgr = param.thisObject;
-                    if (sWantDdicOc) {
+                    if (shouldPauseTouchIdle()) {
                         syncTouchIdlePause(true);
                     }
                 }
@@ -2079,7 +2089,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     sExternalRrMgr = param.thisObject;
-                    if (sWantDdicOc) {
+                    if (shouldPauseTouchIdle()) {
                         param.setResult(Boolean.TRUE);
                     }
                 }
@@ -2343,7 +2353,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.13)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.14)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

@@ -1959,6 +1959,11 @@ public class SettingsActivity extends Activity {
                         + "echo '[SurfaceFlinger]'; "
                         + "dumpsys SurfaceFlinger 2>/dev/null | grep -E 'activeMode=|renderRate=' | head -n 4; "
                         + "dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -E 'hwVsyncState=|mDisplayModePtr=|For ideal period' | head -n 10; "
+                        + "echo '[SfVsyncPatch]'; "
+                        + "B=" + (SfVsyncPatcher.resolveBinaryPath(SettingsActivity.this) != null
+                            ? ("'" + SfVsyncPatcher.resolveBinaryPath(SettingsActivity.this).replace("'", "'\"'\"'") + "'")
+                            : "/data/adb/op16_sf_vsync/sf_vsync_patch") + "; "
+                        + "[ -x \"$B\" ] && \"$B\" --status 2>&1 || echo 'NO_BIN'; "
                         + "echo '[ADFR XML]'; "
                         + "grep -q ' " + Ltpo165Patcher.TARGET_XML + " ' /proc/mounts 2>/dev/null && echo 'mounted=1' || echo 'mounted=0'; "
                         + "grep -E '<(reserve_mode|panelnit_level|minfps120_level|reserve_panelnit_level|reserve_minfps_level1)>' " + Ltpo165Patcher.TARGET_XML + " 2>/dev/null; "

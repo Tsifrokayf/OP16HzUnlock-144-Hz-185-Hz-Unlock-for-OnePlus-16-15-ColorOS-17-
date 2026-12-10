@@ -67,6 +67,7 @@ public final class GitHubUpdater {
         "for p in $(ps -A -o PID,ARGS 2>/dev/null | grep -E 'encored|copg_proxy\\.sh|/modules/COPG/controller' | grep -v grep | awk '{print $1}'); do "
             + "[ \"$p\" = \"$$\" ] || [ \"$p\" = \"$PPID\" ] && continue; "
             + "kill -9 \"$p\" 2>/dev/null || true; done; "
+            + "if [ -x /data/adb/service.d/op16_sf_vsync.sh ]; then (sleep 10; /data/adb/service.d/op16_sf_vsync.sh) </dev/null >/dev/null 2>&1 & fi; "
             + "if [ -x /data/adb/ksud ]; then /data/adb/ksud soft-reboot; "
             + "elif [ -x /data/adb/ksu/bin/ksud ]; then /data/adb/ksu/bin/ksud soft-reboot; "
             + "else setprop ctl.restart zygote; fi";
