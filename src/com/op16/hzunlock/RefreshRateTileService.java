@@ -373,14 +373,29 @@ public class RefreshRateTileService extends TileService {
     /**
      * Writes refresh rate to Settings.Secure using direct WRITE_SECURE_SETTINGS when granted (<1ms),
      * otherwise via Root (su) and opportunistically self-grants WRITE_SECURE_SETTINGS for future instant taps.
+     *
+     * On OnePlus 15 (AA601), P22 0xD9 (00 e1 -> 00 f0 -> 00 fc) MUST unlatch while the panel is still
+     * in 165 Hz timing (60=06 / mode=7). When stepping directly from 185 Hz to 144/120/90/60/Auto,
+     * pre-revert choice_mode_rate -> 165 inside mode=7 first (~300 ms) before switching the DRM mode.
      */
     public static boolean applyRateSync(Context ctx, int hz) {
         int mode = rateHzToColorOsMode(ctx, hz);
         int softOc = getSoftOcHz(ctx);
-        boolean touchesDdicBase = (softOc == 185 && (hz == 185 || hz == 165 || hz == 144))
+        boolean touchesDdicBase = (softOc == 185 && (hz == 185 || hz == 165))
             || (softOc == 200 && (hz == 200 || hz == 185));
+        boolean needOp15PreRevert = (softOc == 185)
+            && (hz != 185)
+            && (hz != 165)
+            && (readCurrentQuickRate(ctx) == 185);
         try {
             ContentResolver cr = ctx.getContentResolver();
+            if (needOp15PreRevert) {
+                Settings.Secure.putInt(cr, "choice_mode_rate", 165);
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException ignored) {
+                }
+            }
             if (hz >= 120) {
                 Settings.Secure.putInt(cr, "choice_mode_rate", hz);
             }
@@ -394,11 +409,14 @@ public class RefreshRateTileService extends TileService {
         String pkg = ctx.getPackageName();
         String grantCmd = "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
             + "pm grant " + pkg + " android.permission.POST_NOTIFICATIONS 2>/dev/null; ";
+        String preRevertCmd = needOp15PreRevert
+            ? "settings put --user 0 secure choice_mode_rate 165 && sleep 0.30 && "
+            : "";
         String cmd = (hz >= 120)
-            ? (grantCmd
+            ? (grantCmd + preRevertCmd
                 + "settings put --user 0 secure choice_mode_rate " + hz
                 + " && settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode)
-            : (grantCmd
+            : (grantCmd + preRevertCmd
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
         if (ok && touchesDdicBase) {

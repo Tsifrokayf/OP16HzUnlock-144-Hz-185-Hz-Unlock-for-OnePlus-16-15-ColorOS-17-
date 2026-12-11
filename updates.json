@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.16",
-  "versionCode": 25,
+  "version": "2.17",
+  "versionCode": 26,
   "updated_at": "2026-12-11",
-  "file": "OP16HzUnlock-2.16.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.16/OP16HzUnlock-2.16.apk",
-  "changelog": "Фикс обратного переключения 185 → 165 Гц на OnePlus 15 (AA601): 2-шаговый переход через 00 f0 (110 мс) теперь работает в ОБЕ стороны (00 fc → 00 f0 → 00 e1 вверх и 00 e1 → 00 f0 → 00 fc вниз), благодаря чему 185 Гц мгновенно и чисто возвращаются в 165 Гц без зависания на 185.5 Гц. Также добавлена секция [TouchIdle] в диагностический дамп."
+  "file": "OP16HzUnlock-2.17.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.17/OP16HzUnlock-2.17.apk",
+  "changelog": "1) Полный фикс прямых переходов со 185 Гц на 144/120/90/60/Авто на OnePlus 15 (AA601): теперь 00 e1 → 00 f0 → 00 fc всегда откатывается ДО выхода из 165-Гц тайминга (0x60=06) + добавлена аппаратная проверка регистра 0x60 (убраны баги 185→144=72 Гц, 185→120=115 Гц и зависание 165→185 Гц). 2) Новая карточка «Видеоплееры (YouTube и др.)» (по умолчанию 120 Гц LTPO): убирает прыжки 30↔165 Гц в YouTube и даёт аппаратный LTPO 1–120 Гц в видео даже при глобальном 144 Гц. 3) Исправлено чтение констант PRIORITY_* из OplusRefreshRateCore$Vote + универсальный перехват updateVoteLocked (убирает сбросы PRIORITY_START_ANIMATION_BOOST до 120 Гц при жестах на OP15). 4) Убран лишний 1035-сброс для 144 Гц и исправлен grep секции [TouchIdle] в дампе."
 }

@@ -124,6 +124,11 @@ public class SettingsActivity extends Activity {
     private TextView mTvPowerSaveState;
     private int mPowerSaveHz = 0;
 
+    private final List<Button> mVideoAppButtons = new ArrayList<>();
+    private final List<Integer> mVideoAppValues = new ArrayList<>();
+    private TextView mTvVideoAppState;
+    private int mVideoAppHz = 120;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -279,6 +284,9 @@ public class SettingsActivity extends Activity {
 
         // Card 1: Manual Auto-Mode ("Автовыбор") Behavior Control (instant, no reboot)
         root.addView(buildAutoModeCard());
+
+        // Card 1b: Smart Video Player LTPO Rate (YouTube, VK Video, Twitch, VLC, Kinopoisk, etc.)
+        root.addView(buildVideoAppCard());
 
         // Card 2: Thermal Control (trigger temperature & target cap Hz)
         root.addView(buildThermalCard());
@@ -839,7 +847,13 @@ public class SettingsActivity extends Activity {
                 mTvQuickRateState.setText("Активно 120 Гц (штатный режим + полный LTPO 1–120 Гц).");
             } else if (mQuickRateHz == 60 || mQuickRateHz == 90) {
                 mTvQuickRateState.setTextColor(TEXT_MUTED);
-                mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (базовый режим).");
+                mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (базовый режим · LTPO 1 Гц).");
+            } else if (softOc == 185 && mQuickRateHz == 144) {
+                mTvQuickRateState.setTextColor(0xFF93C5FD);
+                mTvQuickRateState.setText("Активно 144 Гц (игровой профиль без LTPO в DTBO · в видео сработает авто-LTPO).");
+            } else if (softOc == 185 && mQuickRateHz == 165) {
+                mTvQuickRateState.setTextColor(0xFF93C5FD);
+                mTvQuickRateState.setText("Активно 165 Гц (постоянная разблокированная · аппаратный LTPO 1–165 Гц).");
             } else {
                 mTvQuickRateState.setTextColor(0xFF93C5FD);
                 mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (постоянная разблокированная частота).");
@@ -1158,6 +1172,35 @@ public class SettingsActivity extends Activity {
         }, "OP16LtpoToggle").start();
     }
 
+    private LinearLayout buildVideoAppCard() {
+        LinearLayout card = makeCard("🎬 Видеоплееры (YouTube и др.)");
+
+        card.addView(makeSectionLabel(
+            "Частота в YouTube, ReVanced, VK Видео, Twitch, Кинопоиске, VLC и др. (убирает прыжки 30↔165 Гц и даёт LTPO 1 Гц даже при 144 Гц):",
+            0
+        ));
+
+        int[] vidVals = new int[]{0, 60, 90, 120};
+        String[] vidLbls = new String[]{"Как везде", "60 Гц", "90 Гц", "120 Гц"};
+        addChipGrid(card, vidVals, vidLbls, 4, mVideoAppButtons, mVideoAppValues, new IntAction() {
+            @Override
+            public void onSelect(int val) {
+                applyVideoAppSetting(val);
+            }
+        });
+
+        mTvVideoAppState = new TextView(this);
+        mTvVideoAppState.setTextColor(TEXT_MUTED);
+        mTvVideoAppState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        slp.topMargin = dp(8);
+        mTvVideoAppState.setLayoutParams(slp);
+        card.addView(mTvVideoAppState);
+        return card;
+    }
+
     private LinearLayout buildThermalCard() {
         LinearLayout card = makeCard("🌡️ Термоконтроль частоты");
 
@@ -1331,6 +1374,10 @@ public class SettingsActivity extends Activity {
             mBatThresholdPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             mBatCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             mPowerSaveHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
+            mVideoAppHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 120);
+            if (mVideoAppHz != 0 && mVideoAppHz != 60 && mVideoAppHz != 90 && mVideoAppHz != 120) {
+                mVideoAppHz = 120;
+            }
         } catch (Throwable ignored) {
         }
         renderQuickRateUi();
@@ -1361,6 +1408,24 @@ public class SettingsActivity extends Activity {
             lowPowerOn = Settings.Global.getInt(getContentResolver(), "low_power", 0) == 1
                 || Settings.System.getInt(getContentResolver(), "super_powersave_mode_state", 0) == 1;
         } catch (Throwable ignored) {
+        }
+
+        // Video App card
+        styleChips(mVideoAppButtons, mVideoAppValues, mVideoAppHz, true, ACCENT_GREEN, 0xFF4ADE80);
+        if (mTvVideoAppState != null) {
+            if (mVideoAppHz <= 0) {
+                mTvVideoAppState.setTextColor(TEXT_MUTED);
+                mTvVideoAppState.setText("Сейчас: отключено (видеоплееры работают на общей частоте экрана).");
+            } else if (mVideoAppHz == 120) {
+                mTvVideoAppState.setTextColor(0xFF86EFAC);
+                mTvVideoAppState.setText("Активно: 120 Гц + LTPO 1–120 Гц (кратно 24/30/60 fps · плавный скролл ленты и без прыжков 30↔165 Гц).");
+            } else if (mVideoAppHz == 90) {
+                mTvVideoAppState.setTextColor(0xFF93C5FD);
+                mTvVideoAppState.setText("Активно: 90 Гц + LTPO 1–90 Гц (кратно 30 fps · баланс плавности и автономности).");
+            } else {
+                mTvVideoAppState.setTextColor(0xFF86EFAC);
+                mTvVideoAppState.setText("Активно: 60 Гц + LTPO 1–60 Гц (кратно 30/60 fps · максимальная экономия заряда в видео).");
+            }
         }
 
         // Thermal card
@@ -1438,6 +1503,32 @@ public class SettingsActivity extends Activity {
                 mTvPowerSaveState.setText(psBadge + "держит " + mPowerSaveHz + " Гц + LTPO 1 Гц.");
             }
         }
+    }
+
+    private void applyVideoAppSetting(final int vidHz) {
+        mVideoAppHz = vidHz;
+        renderExtraPolicyCards();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = writeGlobalInt(RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, vidHz);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            String msg = (vidHz <= 0)
+                                ? "Видеоплееры: общая частота экрана"
+                                : ("Видеоплееры: " + vidHz + " Гц + LTPO 1 Гц");
+                            Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su), чтобы сохранить настройку видеоплееров", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzVideoCfg").start();
     }
 
     private void applyThermalSetting(final int triggerC, final int capHz) {
@@ -1823,6 +1914,7 @@ public class SettingsActivity extends Activity {
             int batPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             int batCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             int psHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
+            int vidHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 120);
             curMode = mode;
             curChoice = choice;
             curAutoHz = autoHz;
@@ -1838,9 +1930,11 @@ public class SettingsActivity extends Activity {
             }
             sb.append("Автовыбор: ").append(
                 autoHz <= 0
-                    ? "штатно (90/120 Гц)\n"
-                    : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓\n" : " · принудительно\n"))
-            );
+                    ? "штатно (90/120 Гц)"
+                    : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓" : " · принудительно"))
+            ).append(" · Видео: ").append(
+                vidHz <= 0 ? "выкл" : (vidHz + " Гц LTPO")
+            ).append('\n');
             sb.append("Термо: ").append(
                 thTrig <= 0 ? "штатно" : ("≥" + thTrig + "°C→" + thCap + " Гц")
             ).append(" · Заряд: ").append(
@@ -1970,7 +2064,7 @@ public class SettingsActivity extends Activity {
                         + "echo '[OplusPolicy]'; "
                         + "dumpsys oplusscreenmode 2>/dev/null | grep -E 'current mode=|mSupportMaxRefreshRate=|mCurrentPickMode=|mCurrentDefaultRateId|mCurrentPickRate=|adfr support=|PRIORITY_|Refresh rate changing' | head -n 25; "
                         + "echo '[TouchIdle]'; "
-                        + "dumpsys oplusscreenmode 2>/dev/null | grep -iE 'TouchIdle|Oti|ADFR support' | head -n 10; "
+                        + "dumpsys oplusscreenmode 2>/dev/null | grep -E 'TouchIdle|OtiHist|OtiHigh|OtiDisable|OtiPause|mDisableOti|adfr support=' | head -n 12; "
                         + "echo '[DisplayModeDirector]'; "
                         + "dumpsys display 2>/dev/null | grep -E 'mActiveModeId|PRIORITY_USER_SETTING|PRIORITY_APP_REQUEST_BASE' | head -n 12; "
                         + "echo '[SurfaceFlinger]'; "
@@ -1994,7 +2088,7 @@ public class SettingsActivity extends Activity {
                         + "  echo \"$p/$(basename \"$t\"): fps=$fps tbl=[$tbl]\"; "
                         + "done 2>/dev/null | awk '!seen[$0]++' | head -n 25; "
                         + "echo '[Module Logs]'; "
-                        + "grep -h 'OP16HzUnlock' /data/adb/lspd/log/modules_*.log /data/adb/vector/log/modules_*.log 2>/dev/null | tail -n 20"
+                        + "grep -h 'OP16HzUnlock' /data/adb/lspd/log/modules_*.log /data/adb/vector/log/modules_*.log 2>/dev/null | tail -n 30"
                 );
                 dump.append(rootDump);
                 final String finalDump = dump.toString();
