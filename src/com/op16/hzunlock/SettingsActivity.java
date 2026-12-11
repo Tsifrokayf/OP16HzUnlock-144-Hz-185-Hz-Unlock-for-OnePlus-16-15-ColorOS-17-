@@ -1969,6 +1969,8 @@ public class SettingsActivity extends Activity {
                         + ";; *) echo \"0A=[$P0A]\";; esac; fi;; esac; "
                         + "echo '[OplusPolicy]'; "
                         + "dumpsys oplusscreenmode 2>/dev/null | grep -E 'current mode=|mSupportMaxRefreshRate=|mCurrentPickMode=|mCurrentDefaultRateId|mCurrentPickRate=|adfr support=|PRIORITY_|Refresh rate changing' | head -n 25; "
+                        + "echo '[TouchIdle]'; "
+                        + "dumpsys oplusscreenmode 2>/dev/null | grep -iE 'TouchIdle|Oti|ADFR support' | head -n 10; "
                         + "echo '[DisplayModeDirector]'; "
                         + "dumpsys display 2>/dev/null | grep -E 'mActiveModeId|PRIORITY_USER_SETTING|PRIORITY_APP_REQUEST_BASE' | head -n 12; "
                         + "echo '[SurfaceFlinger]'; "

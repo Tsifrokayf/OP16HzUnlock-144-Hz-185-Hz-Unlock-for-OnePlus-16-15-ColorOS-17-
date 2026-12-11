@@ -131,6 +131,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile Object sSettingsObserver = null;
     private static volatile Object sRefreshRateCore = null;
     private static volatile boolean sWantDdicOc = false;
+    private static volatile boolean sLastAppliedAA601Oc = false;
     private static volatile int sSettingMode = 0;
     private static volatile int sAutoTargetHz = 0;
     private static volatile boolean sAutoKeep60 = true;
@@ -1029,11 +1030,18 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 }
 
                 if (enable185Hz && curD9.startsWith(D9_EXACT_185HZ)) {
+                    sLastAppliedAA601Oc = true;
                     return SYNC_OK_ALREADY;
                 }
-                if (enable185Hz && !curD9.startsWith(D9_PREFIX_MID)) {
-                    // 2-step 110 ms ramp via 0xF0 (5.75 ms): always restore Page 0x00 before sleeping
-                    // so normal brightness/ADFR DSI writes never land on Page 0x22.
+                // Bidirectional 2-step 110 ms ramp via 0xF0 (5.75 ms):
+                // - UP   (165 -> 185.5 Hz): 00 fc -> 00 f0 (110 ms) -> 00 e1 (-5.0% / -6.2%)
+                // - DOWN (185.5 -> 165 Hz): 00 e1 -> 00 f0 (110 ms) -> 00 fc (+6.7% / +5.0%)
+                // AA601 & VSyncPredictor reject single-step +/-11-12% jumps in BOTH directions;
+                // stepping through 00 f0 guarantees clean hardware latch & VSync lock both UP and DOWN.
+                // Always restore Page 0x00 before sleeping so normal brightness/ADFR writes never hit Page 0x22.
+                boolean needMidRamp = !curD9.startsWith(D9_PREFIX_MID)
+                    && (enable185Hz || !curD9.startsWith(D9_EXACT_STOCK) || sLastAppliedAA601Oc);
+                if (needMidRamp) {
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_SET_D9_MID);
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_PAGE_00);
                     page22Entered = false;
@@ -1059,9 +1067,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 writeSysfs(PATH_WRITE_PANEL_REG, targetCmd);
                 writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_D9);
                 String verify = normalizeHex(readSysfs(PATH_WRITE_PANEL_REG));
-                XposedBridge.log(TAG + "DDIC 185Hz " + (enable185Hz ? "APPLIED (via 00 f0)" : "REVERTED")
+                boolean ok = verify.startsWith(targetExact);
+                if (ok) {
+                    sLastAppliedAA601Oc = enable185Hz;
+                }
+                XposedBridge.log(TAG + "DDIC 185Hz " + (enable185Hz ? "APPLIED" : "REVERTED")
+                    + (needMidRamp ? " (via 00 f0)" : "")
                     + " (" + reason + "): " + curD9 + " -> " + verify);
-                return verify.startsWith(targetExact) ? SYNC_OK_APPLIED : SYNC_NOT_READY;
+                return ok ? SYNC_OK_APPLIED : SYNC_NOT_READY;
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "applyDdicAA601_185Hz(" + enable185Hz + ", " + reason + ") error: " + t);
                 return SYNC_NOT_READY;
@@ -1620,7 +1633,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.15)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.16)...");
 
         try {
             Class<?> coreCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateCore", cl);
@@ -2396,7 +2409,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.15)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.16)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

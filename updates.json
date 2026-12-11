@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.15",
-  "versionCode": 24,
+  "version": "2.16",
+  "versionCode": 25,
   "updated_at": "2026-12-11",
-  "file": "OP16HzUnlock-2.15.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.15/OP16HzUnlock-2.15.apk",
-  "changelog": "Фикс удержания частот без касания (TouchIdle/OTI) и 185 Гц на OnePlus 15 (AA601), как на OnePlus 16: 1) пауза программного TouchIdle (OTI) на OnePlus 15 теперь активна для всех фиксированных режимов 90 / 120 / 144 / 165 / 185 Гц (убирает сбросы 165→55.2, 120→60.2 и 90→60.2 Гц без касания экрана, при этом аппаратный LTPO ADFR до 1 Гц в статике и режим Авто/60 Гц работают штатно); 2) возвращён 2-шаговый плавный переход DDIC OC 00 fc → 00 f0 (110 мс) → 00 e1 для 185.5 Гц на OnePlus 15 + синхронизирован сброс SurfaceFlinger после рампы (550 мс); 3) убран лишний спам повторных записей 00 fc в логе при 60/90/120/144/165 Гц; 4) добавлено чтение живых регистров [DDIC Regs] в диагностический дамп."
+  "file": "OP16HzUnlock-2.16.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.16/OP16HzUnlock-2.16.apk",
+  "changelog": "Фикс обратного переключения 185 → 165 Гц на OnePlus 15 (AA601): 2-шаговый переход через 00 f0 (110 мс) теперь работает в ОБЕ стороны (00 fc → 00 f0 → 00 e1 вверх и 00 e1 → 00 f0 → 00 fc вниз), благодаря чему 185 Гц мгновенно и чисто возвращаются в 165 Гц без зависания на 185.5 Гц. Также добавлена секция [TouchIdle] в диагностический дамп."
 }
