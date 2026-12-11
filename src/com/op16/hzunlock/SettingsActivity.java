@@ -1295,18 +1295,60 @@ public class SettingsActivity extends Activity {
         LinearLayout card = makeCard("🎬 Видеоплееры (YouTube и др.)");
 
         card.addView(makeSectionLabel(
-            "По умолчанию без ограничений — YouTube, ReVanced, VK Видео, Twitch, VLC и др. работают на полной частоте (144/165/185/200 Гц). При желании можно ограничить:",
+            "Умный режим (по умолчанию): полный скролл 120/144/165/185/200 Гц в YouTube, а через 2 сек просмотра видео — фиксация 60 Гц (без прыжков 30↔165 и 30↔120):",
             0
         ));
 
-        int[] vidVals = new int[]{0, 60, 90, 120};
-        String[] vidLbls = new String[]{"Без лимита", "60 Гц", "90 Гц", "120 Гц"};
-        addChipGrid(card, vidVals, vidLbls, 4, mVideoAppButtons, mVideoAppValues, new IntAction() {
-            @Override
-            public void onSelect(int val) {
-                applyVideoAppSetting(val);
+        mVideoAppButtons.clear();
+        mVideoAppValues.clear();
+        int[][] rowsVals = new int[][]{
+            new int[]{0, -1},
+            new int[]{60, 90, 120}
+        };
+        String[][] rowsLbls = new String[][]{
+            new String[]{"Умный (60 Гц видео)", "Всегда макс"},
+            new String[]{"60 Гц", "90 Гц", "120 Гц"}
+        };
+        for (int r = 0; r < rowsVals.length; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (r > 0) {
+                rlp.topMargin = dp(6);
             }
-        });
+            row.setLayoutParams(rlp);
+            for (int c = 0; c < rowsVals[r].length; c++) {
+                final int val = rowsVals[r][c];
+                Button chip = new Button(this);
+                chip.setText(rowsLbls[r][c]);
+                chip.setAllCaps(false);
+                chip.setSingleLine(true);
+                chip.setTextColor(TEXT_MAIN);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                chip.setTypeface(Typeface.DEFAULT_BOLD);
+                chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+                chip.setMinimumWidth(0);
+                chip.setMinWidth(0);
+                chip.setMinimumHeight(dp(36));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (c > 0) {
+                    clp.leftMargin = dp(6);
+                }
+                chip.setLayoutParams(clp);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        applyVideoAppSetting(val);
+                    }
+                });
+                mVideoAppButtons.add(chip);
+                mVideoAppValues.add(Integer.valueOf(val));
+                row.addView(chip);
+            }
+            card.addView(row);
+        }
 
         mTvVideoAppState = new TextView(this);
         mTvVideoAppState.setTextColor(TEXT_MUTED);
@@ -1494,7 +1536,7 @@ public class SettingsActivity extends Activity {
             mBatCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             mPowerSaveHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
             mVideoAppHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 0);
-            if (mVideoAppHz != 0 && mVideoAppHz != 60 && mVideoAppHz != 90 && mVideoAppHz != 120) {
+            if (mVideoAppHz != -1 && mVideoAppHz != 0 && mVideoAppHz != 60 && mVideoAppHz != 90 && mVideoAppHz != 120) {
                 mVideoAppHz = 0;
             }
             mLtpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
@@ -1533,9 +1575,12 @@ public class SettingsActivity extends Activity {
         // Video App card
         styleChips(mVideoAppButtons, mVideoAppValues, mVideoAppHz, true, ACCENT_GREEN, 0xFF4ADE80);
         if (mTvVideoAppState != null) {
-            if (mVideoAppHz <= 0) {
+            if (mVideoAppHz == 0) {
                 mTvVideoAppState.setTextColor(0xFF86EFAC);
-                mTvVideoAppState.setText("Сейчас: без ограничений — YouTube и видеоплееры работают на полной частоте (144/165/185/200 Гц).");
+                mTvVideoAppState.setText("Активно: Умный режим — скролл на полных 120/144/165/185/200 Гц, при просмотре видео чёткие 60 Гц (30 Гц / 1 Гц) без прыжков.");
+            } else if (mVideoAppHz < 0) {
+                mTvVideoAppState.setTextColor(0xFF93C5FD);
+                mTvVideoAppState.setText("Сейчас: Всегда макс — видеоплееры не переключаются при просмотре видео.");
             } else if (mVideoAppHz == 120) {
                 mTvVideoAppState.setTextColor(0xFF86EFAC);
                 mTvVideoAppState.setText("Активно: 120 Гц + LTPO 1–120 Гц (кратно 24/30/60 fps · плавный скролл ленты и без прыжков 30↔165 Гц).");
@@ -1636,9 +1681,11 @@ public class SettingsActivity extends Activity {
                     @Override
                     public void run() {
                         if (ok) {
-                            String msg = (vidHz <= 0)
-                                ? "Видеоплееры: без ограничений (полная частота)"
-                                : ("Видеоплееры: " + vidHz + " Гц + LTPO 1 Гц");
+                            String msg = (vidHz == 0)
+                                ? "Видеоплееры: умный режим (скролл макс + 60 Гц в видео)"
+                                : (vidHz < 0
+                                    ? "Видеоплееры: всегда максимальная частота"
+                                    : ("Видеоплееры: " + vidHz + " Гц + LTPO 1 Гц"));
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             refreshDeviceInfo();
                         } else {
@@ -2056,7 +2103,7 @@ public class SettingsActivity extends Activity {
                     ? "штатно (90/120 Гц)"
                     : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓" : " · принудительно"))
             ).append(" · Видео: ").append(
-                vidHz <= 0 ? "без лимита" : (vidHz + " Гц LTPO")
+                vidHz == 0 ? "умный (60 Гц видео)" : (vidHz < 0 ? "всегда макс" : (vidHz + " Гц LTPO"))
             ).append(" · LTPO 144: ").append(
                 ltpo144Idle ? "авто 1 Гц" : "выкл"
             ).append('\n');
