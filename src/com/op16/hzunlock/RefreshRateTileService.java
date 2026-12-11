@@ -386,7 +386,7 @@ public class RefreshRateTileService extends TileService {
             }
             Settings.Secure.putInt(cr, "oplus_customize_screen_refresh_rate", mode);
             if (touchesDdicBase) {
-                SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 380L);
+                SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 550L);
             }
             return true;
         } catch (Throwable ignored) {
@@ -402,7 +402,7 @@ public class RefreshRateTileService extends TileService {
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
         if (ok && touchesDdicBase) {
-            SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 380L);
+            SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 550L);
         }
         return ok;
     }
