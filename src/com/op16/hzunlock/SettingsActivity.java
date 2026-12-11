@@ -89,6 +89,10 @@ public class SettingsActivity extends Activity {
     private TextView mTvLtpo165Status;
     private boolean mUpdatingLtpo165Ui = false;
     private boolean mLtpo165Busy = false;
+    private Switch mSwLtpo144;
+    private TextView mTvLtpo144Status;
+    private boolean mUpdatingLtpo144Ui = false;
+    private boolean mLtpo144Idle = true;
     private int mQuickRateHz = 0;
     private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
     private Set<Integer> mQsCycleSet = new HashSet<>();
@@ -127,7 +131,7 @@ public class SettingsActivity extends Activity {
     private final List<Button> mVideoAppButtons = new ArrayList<>();
     private final List<Integer> mVideoAppValues = new ArrayList<>();
     private TextView mTvVideoAppState;
-    private int mVideoAppHz = 120;
+    private int mVideoAppHz = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -720,6 +724,70 @@ public class SettingsActivity extends Activity {
             card.addView(ltpoBox);
         }
 
+        if (getMaxSupportedDrmHz() >= 144) {
+            LinearLayout ltpo144Box = new LinearLayout(this);
+            ltpo144Box.setOrientation(LinearLayout.VERTICAL);
+            ltpo144Box.setBackground(roundedBox(0xFF0E1420, BORDER_CARD, 10));
+            ltpo144Box.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams l144Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            l144Lp.topMargin = dp(10);
+            ltpo144Box.setLayoutParams(l144Lp);
+
+            LinearLayout ltpo144Row = new LinearLayout(this);
+            ltpo144Row.setOrientation(LinearLayout.HORIZONTAL);
+            ltpo144Row.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView ltpo144Title = new TextView(this);
+            ltpo144Title.setText("🔋 LTPO 144 → 1 Гц (авто в простое)");
+            ltpo144Title.setTextColor(TEXT_MAIN);
+            ltpo144Title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            ltpo144Title.setTypeface(Typeface.DEFAULT_BOLD);
+            ltpo144Title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            mSwLtpo144 = new Switch(this);
+            mUpdatingLtpo144Ui = true;
+            mSwLtpo144.setChecked(mLtpo144Idle);
+            mUpdatingLtpo144Ui = false;
+            mSwLtpo144.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    if (mUpdatingLtpo144Ui) {
+                        return;
+                    }
+                    applyLtpo144IdleSetting(isChecked);
+                }
+            });
+
+            ltpo144Row.addView(ltpo144Title);
+            ltpo144Row.addView(mSwLtpo144);
+            ltpo144Box.addView(ltpo144Row);
+
+            mTvLtpo144Status = new TextView(this);
+            mTvLtpo144Status.setTextColor(0xFF86EFAC);
+            mTvLtpo144Status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams st144Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            st144Lp.topMargin = dp(4);
+            mTvLtpo144Status.setLayoutParams(st144Lp);
+            ltpo144Box.addView(mTvLtpo144Status);
+
+            TextView ltpo144Desc = new TextView(this);
+            ltpo144Desc.setText("В заводском DTBO у 144 Гц нет таблицы ADFR. Через 1.5 сек без касания модуль переводит экран в штатный LTPO 1–120 Гц (до 1 Гц), а при первом касании мгновенно возвращает 144 Гц. В играх и UfoHzTest отключается автоматически. Без ребута.");
+            ltpo144Desc.setTextColor(TEXT_MUTED);
+            ltpo144Desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+            LinearLayout.LayoutParams d144Lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            d144Lp.topMargin = dp(4);
+            ltpo144Desc.setLayoutParams(d144Lp);
+            ltpo144Box.addView(ltpo144Desc);
+
+            card.addView(ltpo144Box);
+        }
+
         // Quick Settings Tile section (status bar shade shortcut)
         card.addView(makeSectionLabel("Плитка «Частота Гц» в шторке (тап — смена, удержание — окно выбора):", 10));
         int[] qsVals = new int[]{RefreshRateTileService.TAP_MODE_CYCLE, RefreshRateTileService.TAP_MODE_PICKER};
@@ -848,15 +916,33 @@ public class SettingsActivity extends Activity {
             } else if (mQuickRateHz == 60 || mQuickRateHz == 90) {
                 mTvQuickRateState.setTextColor(TEXT_MUTED);
                 mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (базовый режим · LTPO 1 Гц).");
-            } else if (softOc == 185 && mQuickRateHz == 144) {
-                mTvQuickRateState.setTextColor(0xFF93C5FD);
-                mTvQuickRateState.setText("Активно 144 Гц (игровой профиль без LTPO в DTBO · в видео сработает авто-LTPO).");
+            } else if (mQuickRateHz == 144) {
+                mTvQuickRateState.setTextColor(0xFF86EFAC);
+                mTvQuickRateState.setText(
+                    mLtpo144Idle
+                        ? "Активно 144 Гц + авто-LTPO 1 Гц в простое (в играх и тестах держит 144 Гц)."
+                        : "Активно 144 Гц (постоянные 144 Гц без снижения в простое)."
+                );
             } else if (softOc == 185 && mQuickRateHz == 165) {
                 mTvQuickRateState.setTextColor(0xFF93C5FD);
                 mTvQuickRateState.setText("Активно 165 Гц (постоянная разблокированная · аппаратный LTPO 1–165 Гц).");
             } else {
                 mTvQuickRateState.setTextColor(0xFF93C5FD);
                 mTvQuickRateState.setText("Активно " + mQuickRateHz + " Гц (постоянная разблокированная частота).");
+            }
+        }
+        if (mSwLtpo144 != null) {
+            mUpdatingLtpo144Ui = true;
+            mSwLtpo144.setChecked(mLtpo144Idle);
+            mUpdatingLtpo144Ui = false;
+        }
+        if (mTvLtpo144Status != null) {
+            if (mLtpo144Idle) {
+                mTvLtpo144Status.setTextColor(0xFF86EFAC);
+                mTvLtpo144Status.setText("✓ АКТИВЕН (144 Гц при касании ↔ 1 Гц в простое · пауза в играх)");
+            } else {
+                mTvLtpo144Status.setTextColor(TEXT_MUTED);
+                mTvLtpo144Status.setText("Выкл (постоянные 144 Гц без сброса в простое)");
             }
         }
     }
@@ -1172,16 +1258,49 @@ public class SettingsActivity extends Activity {
         }, "OP16LtpoToggle").start();
     }
 
+    private void applyLtpo144IdleSetting(final boolean enabled) {
+        mLtpo144Idle = enabled;
+        renderQuickRateUi();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = writeGlobalInt(RefreshRateUnlockHook.KEY_LTPO_144_IDLE, enabled ? 1 : 0);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                enabled
+                                    ? "✓ LTPO 144 → 1 Гц в простое включён (без ребута)"
+                                    : "LTPO 144 Гц выключен (постоянные 144 Гц)",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Нужен Root (su), чтобы сохранить настройку LTPO 144 Гц",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16Ltpo144Cfg").start();
+    }
+
     private LinearLayout buildVideoAppCard() {
         LinearLayout card = makeCard("🎬 Видеоплееры (YouTube и др.)");
 
         card.addView(makeSectionLabel(
-            "Частота в YouTube, ReVanced, VK Видео, Twitch, Кинопоиске, VLC и др. (убирает прыжки 30↔165 Гц и даёт LTPO 1 Гц даже при 144 Гц):",
+            "По умолчанию без ограничений — YouTube, ReVanced, VK Видео, Twitch, VLC и др. работают на полной частоте (144/165/185/200 Гц). При желании можно ограничить:",
             0
         ));
 
         int[] vidVals = new int[]{0, 60, 90, 120};
-        String[] vidLbls = new String[]{"Как везде", "60 Гц", "90 Гц", "120 Гц"};
+        String[] vidLbls = new String[]{"Без лимита", "60 Гц", "90 Гц", "120 Гц"};
         addChipGrid(card, vidVals, vidLbls, 4, mVideoAppButtons, mVideoAppValues, new IntAction() {
             @Override
             public void onSelect(int val) {
@@ -1374,10 +1493,11 @@ public class SettingsActivity extends Activity {
             mBatThresholdPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             mBatCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             mPowerSaveHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
-            mVideoAppHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 120);
+            mVideoAppHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 0);
             if (mVideoAppHz != 0 && mVideoAppHz != 60 && mVideoAppHz != 90 && mVideoAppHz != 120) {
-                mVideoAppHz = 120;
+                mVideoAppHz = 0;
             }
+            mLtpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
         } catch (Throwable ignored) {
         }
         renderQuickRateUi();
@@ -1414,8 +1534,8 @@ public class SettingsActivity extends Activity {
         styleChips(mVideoAppButtons, mVideoAppValues, mVideoAppHz, true, ACCENT_GREEN, 0xFF4ADE80);
         if (mTvVideoAppState != null) {
             if (mVideoAppHz <= 0) {
-                mTvVideoAppState.setTextColor(TEXT_MUTED);
-                mTvVideoAppState.setText("Сейчас: отключено (видеоплееры работают на общей частоте экрана).");
+                mTvVideoAppState.setTextColor(0xFF86EFAC);
+                mTvVideoAppState.setText("Сейчас: без ограничений — YouTube и видеоплееры работают на полной частоте (144/165/185/200 Гц).");
             } else if (mVideoAppHz == 120) {
                 mTvVideoAppState.setTextColor(0xFF86EFAC);
                 mTvVideoAppState.setText("Активно: 120 Гц + LTPO 1–120 Гц (кратно 24/30/60 fps · плавный скролл ленты и без прыжков 30↔165 Гц).");
@@ -1517,7 +1637,7 @@ public class SettingsActivity extends Activity {
                     public void run() {
                         if (ok) {
                             String msg = (vidHz <= 0)
-                                ? "Видеоплееры: общая частота экрана"
+                                ? "Видеоплееры: без ограничений (полная частота)"
                                 : ("Видеоплееры: " + vidHz + " Гц + LTPO 1 Гц");
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             refreshDeviceInfo();
@@ -1914,7 +2034,8 @@ public class SettingsActivity extends Activity {
             int batPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             int batCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             int psHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
-            int vidHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 120);
+            int vidHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 0);
+            boolean ltpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
             curMode = mode;
             curChoice = choice;
             curAutoHz = autoHz;
@@ -1925,7 +2046,9 @@ public class SettingsActivity extends Activity {
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
             ));
-            if (mode >= 4 && minR >= 0.0f && minR < 100.0f && !curLowPower) {
+            boolean warnNoHook = ((mode >= 7) || (mode == 4 && !ltpo144Idle))
+                && minR >= 0.0f && minR < 100.0f && !curLowPower;
+            if (warnNoHook) {
                 sb.append("⚠️ Хук «System Framework» (system_server) не активен — отметьте «System Framework (system_server)» в LSPosed/Vector и сделайте ребут!\n");
             }
             sb.append("Автовыбор: ").append(
@@ -1933,7 +2056,9 @@ public class SettingsActivity extends Activity {
                     ? "штатно (90/120 Гц)"
                     : ("до " + autoHz + " Гц" + (autoKeep60 ? " · 60 Гц в видео ✓" : " · принудительно"))
             ).append(" · Видео: ").append(
-                vidHz <= 0 ? "выкл" : (vidHz + " Гц LTPO")
+                vidHz <= 0 ? "без лимита" : (vidHz + " Гц LTPO")
+            ).append(" · LTPO 144: ").append(
+                ltpo144Idle ? "авто 1 Гц" : "выкл"
             ).append('\n');
             sb.append("Термо: ").append(
                 thTrig <= 0 ? "штатно" : ("≥" + thTrig + "°C→" + thCap + " Гц")

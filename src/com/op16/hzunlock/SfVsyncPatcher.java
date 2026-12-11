@@ -128,7 +128,7 @@ public final class SfVsyncPatcher {
 
     private static boolean checkBootServiceInstalled() {
         String out = GitHubUpdater.runSu(
-            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.17' "
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.18' "
                 + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
         );
         return out.startsWith("OK:") && out.contains("YES");
@@ -154,7 +154,7 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock v2.17 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
+                + "# OP16HzUnlock v2.18 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"

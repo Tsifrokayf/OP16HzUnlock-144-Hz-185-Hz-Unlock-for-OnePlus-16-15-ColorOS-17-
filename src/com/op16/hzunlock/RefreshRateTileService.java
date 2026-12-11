@@ -392,7 +392,7 @@ public class RefreshRateTileService extends TileService {
             if (needOp15PreRevert) {
                 Settings.Secure.putInt(cr, "choice_mode_rate", 165);
                 try {
-                    Thread.sleep(300L);
+                    Thread.sleep(360L);
                 } catch (InterruptedException ignored) {
                 }
             }
@@ -410,7 +410,7 @@ public class RefreshRateTileService extends TileService {
         String grantCmd = "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; "
             + "pm grant " + pkg + " android.permission.POST_NOTIFICATIONS 2>/dev/null; ";
         String preRevertCmd = needOp15PreRevert
-            ? "settings put --user 0 secure choice_mode_rate 165 && sleep 0.30 && "
+            ? "settings put --user 0 secure choice_mode_rate 165 && sleep 0.36 && "
             : "";
         String cmd = (hz >= 120)
             ? (grantCmd + preRevertCmd
