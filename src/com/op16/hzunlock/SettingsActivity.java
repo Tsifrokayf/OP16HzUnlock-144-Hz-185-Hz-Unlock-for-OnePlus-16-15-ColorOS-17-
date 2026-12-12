@@ -93,6 +93,17 @@ public class SettingsActivity extends Activity {
     private TextView mTvLtpo144Status;
     private boolean mUpdatingLtpo144Ui = false;
     private boolean mLtpo144Idle = true;
+    private LinearLayout mConflictCard;
+    private LinearLayout mConflictListContainer;
+    private volatile List<ConflictDetector.Item> mLastConflicts = Collections.emptyList();
+    private LinearLayout mExpOcBox;
+    private TextView mTvExpOcTitle;
+    private Switch mSwExpOc;
+    private TextView mTvExpOcStatus;
+    private TextView mTvExpOcDesc;
+    private boolean mUpdatingExpOcUi = false;
+    private boolean mExpOcEnabled = false;
+    private volatile PanelInfoHelper.Info mLastPanelInfo = null;
     private int mQuickRateHz = 0;
     private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
     private Set<Integer> mQsCycleSet = new HashSet<>();
@@ -153,6 +164,7 @@ public class SettingsActivity extends Activity {
             && getIntent().getBooleanExtra(GitHubUpdater.EXTRA_AUTO_INSTALL, false);
         buildUi();
         refreshDeviceInfo();
+        refreshConflictsAsync();
         runUpdateCheck(false);
     }
 
@@ -176,6 +188,7 @@ public class SettingsActivity extends Activity {
         super.onResume();
         syncAllPolicyUiFromSettings();
         refreshDeviceInfo();
+        refreshConflictsAsync();
         if (mSoftOcHz > 0) {
             refreshSfVsyncStatus(true);
         }
@@ -282,6 +295,10 @@ public class SettingsActivity extends Activity {
         root.addView(sub);
 
         mSoftOcHz = RefreshRateTileService.getSoftOcHz(this);
+
+        // Alert card: Conflicting Refresh-Rate / ADFR modules (hidden when none detected)
+        mConflictCard = buildConflictCard();
+        root.addView(mConflictCard);
 
         // Card 0: Quick Screen Refresh Rate Selector (including 200 Hz OC on OP16 AA688 & 185 Hz OC on OP15 AA601)
         root.addView(buildQuickRateCard());
@@ -552,17 +569,248 @@ public class SettingsActivity extends Activity {
         return maxHz;
     }
 
+    private boolean isExperimentalOcActiveUi() {
+        try {
+            SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            boolean exp = sp.getBoolean(PanelInfoHelper.PREF_EXP_OC_ENABLED, false);
+            boolean official = (mSoftOcHz == 200 && sp.getBoolean(PREF_PANEL_IS_AA688, false))
+                || (mSoftOcHz == 185 && sp.getBoolean(PREF_PANEL_IS_AA601, false));
+            return exp && !official;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private LinearLayout buildConflictCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedBox(0xFF2A1418, 0xFFDC2626, 14));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.bottomMargin = dp(12);
+        card.setLayoutParams(lp);
+        card.setVisibility(View.GONE);
+
+        TextView title = new TextView(this);
+        title.setText("⚠️ Обнаружены конфликтующие модули");
+        title.setTextColor(0xFFFCA5A5);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        tlp.bottomMargin = dp(6);
+        title.setLayoutParams(tlp);
+        card.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText("Другие модули частоты экрана / ADFR перехватывают те же методы ColorOS и вызывают сбросы, mode=8 или пропуски кадров. Рекомендуем отключить их:");
+        desc.setTextColor(0xFFFECACA);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        card.addView(desc);
+
+        mConflictListContainer = new LinearLayout(this);
+        mConflictListContainer.setOrientation(LinearLayout.VERTICAL);
+        card.addView(mConflictListContainer);
+
+        Button btnRescan = makeButton("🔄 Проверить конфликты заново", BTN_DARK);
+        btnRescan.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Toast.makeText(SettingsActivity.this, "Проверяю модули...", Toast.LENGTH_SHORT).show();
+                refreshConflictsAsync();
+            }
+        });
+        card.addView(btnRescan);
+        return card;
+    }
+
+    private void refreshConflictsAsync() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<ConflictDetector.Item> found = ConflictDetector.scan(SettingsActivity.this);
+                mLastConflicts = found;
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        renderConflicts(found);
+                    }
+                });
+            }
+        }, "OP16HzConflicts").start();
+    }
+
+    private void renderConflicts(List<ConflictDetector.Item> items) {
+        if (mConflictCard == null || mConflictListContainer == null) {
+            return;
+        }
+        mConflictListContainer.removeAllViews();
+        if (items == null || items.isEmpty()) {
+            mConflictCard.setVisibility(View.GONE);
+            return;
+        }
+        mConflictCard.setVisibility(View.VISIBLE);
+        for (final ConflictDetector.Item item : items) {
+            boolean isSuite = (item.kind == ConflictDetector.Kind.XPOSED_SUITE);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setBackground(roundedBox(0xFF1A0F14, isSuite ? 0xFFF59E0B : 0xFFEF4444, 10));
+            box.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            blp.topMargin = dp(8);
+            box.setLayoutParams(blp);
+
+            String prefix = (item.kind == ConflictDetector.Kind.ROOT_MODULE)
+                ? "🧩 Root-модуль: "
+                : (isSuite ? "🧰 Комбайн твиков: " : "⚡ Xposed-модуль: ");
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(prefix + item.title);
+            tvTitle.setTextColor(isSuite ? 0xFFFDE047 : 0xFFFCA5A5);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            box.addView(tvTitle);
+
+            TextView tvReason = new TextView(this);
+            tvReason.setText(item.reason);
+            tvReason.setTextColor(TEXT_MAIN);
+            tvReason.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            rlp.topMargin = dp(4);
+            tvReason.setLayoutParams(rlp);
+            box.addView(tvReason);
+
+            if (!isSuite) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                aLp.topMargin = dp(8);
+                row.setLayoutParams(aLp);
+
+                final Button btnDis = new Button(this);
+                btnDis.setText("Отключить модуль");
+                btnDis.setAllCaps(false);
+                btnDis.setTextColor(Color.WHITE);
+                btnDis.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                btnDis.setTypeface(Typeface.DEFAULT_BOLD);
+                btnDis.setBackground(roundedBox(ACCENT_RED, 0xFFFB7185, 9));
+                btnDis.setPadding(dp(10), dp(8), dp(10), dp(8));
+                btnDis.setMinimumHeight(dp(38));
+                btnDis.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                btnDis.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        disableConflictItem(item, btnDis);
+                    }
+                });
+                row.addView(btnDis);
+
+                if (item.kind == ConflictDetector.Kind.XPOSED_DIRECT) {
+                    Button btnInfo = new Button(this);
+                    btnInfo.setText("О приложении");
+                    btnInfo.setAllCaps(false);
+                    btnInfo.setTextColor(TEXT_MAIN);
+                    btnInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    btnInfo.setTypeface(Typeface.DEFAULT_BOLD);
+                    btnInfo.setBackground(roundedBox(BTN_DARK, BORDER_CARD, 9));
+                    btnInfo.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    btnInfo.setMinimumHeight(dp(38));
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    ilp.leftMargin = dp(8);
+                    btnInfo.setLayoutParams(ilp);
+                    btnInfo.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            try {
+                                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                                i.setData(Uri.parse("package:" + item.id));
+                                startActivity(i);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+                    row.addView(btnInfo);
+                }
+                box.addView(row);
+            } else {
+                TextView tvTip = new TextView(this);
+                tvTip.setText("ℹ️ Отключать целиком не нужно — просто снимите внутри него галочку «Частота обновления / Refresh Rate».");
+                tvTip.setTextColor(0xFFFDE047);
+                tvTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                tipLp.topMargin = dp(6);
+                tvTip.setLayoutParams(tipLp);
+                box.addView(tvTip);
+            }
+            mConflictListContainer.addView(box);
+        }
+    }
+
+    private void disableConflictItem(final ConflictDetector.Item item, final Button btn) {
+        if (btn != null) {
+            btn.setEnabled(false);
+            btn.setText("Отключаю...");
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = ConflictDetector.disableItem(item);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ Отключён: " + item.title + "! Выполните мягкий ребут (кнопка ниже).",
+                                Toast.LENGTH_LONG
+                            ).show();
+                            refreshConflictsAsync();
+                            refreshDeviceInfo();
+                        } else {
+                            if (btn != null) {
+                                btn.setEnabled(true);
+                                btn.setText("Отключить модуль");
+                            }
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Не удалось отключить автоматически (нужен Root / su)",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16HzDisableConflict").start();
+    }
+
     private LinearLayout buildQuickRateCard() {
         int softOc = mSoftOcHz;
+        boolean expOc = isExperimentalOcActiveUi();
         LinearLayout card = makeCard(
-            softOc > 0 ? ("🚀 Частота экрана (до " + softOc + " Гц OC)") : "🚀 Быстрый выбор частоты экрана"
+            softOc > 0
+                ? ("🚀 Частота экрана (до " + softOc + " Гц " + (expOc ? "эксперим. OC" : "OC") + ")")
+                : "🚀 Быстрый выбор частоты экрана"
         );
 
         String quickSubtitle;
         if (softOc == 200) {
-            quickSubtitle = "Мгновенное переключение без захода в Настройки · 200 Гц = DDIC-разгон 199.7 Гц (OP16 AA688):";
+            quickSubtitle = expOc
+                ? "Мгновенное переключение · 200 Гц = экспериментальный DDIC-разгон 199.7 Гц:"
+                : "Мгновенное переключение без захода в Настройки · 200 Гц = DDIC-разгон 199.7 Гц (OP16 AA688):";
         } else if (softOc == 185) {
-            quickSubtitle = "Мгновенное переключение без захода в Настройки · 185 Гц = DDIC-разгон 185.5 Гц (OP15 AA601):";
+            quickSubtitle = expOc
+                ? "Мгновенное переключение · 185 Гц = экспериментальный DDIC-разгон 185.5 Гц:"
+                : "Мгновенное переключение без захода в Настройки · 185 Гц = DDIC-разгон 185.5 Гц (OP15 AA601):";
         } else {
             quickSubtitle = "Мгновенное переключение режима экрана без перезагрузки:";
         }
@@ -788,6 +1036,70 @@ public class SettingsActivity extends Activity {
             card.addView(ltpo144Box);
         }
 
+        // Experimental DDIC OC toggle: ONLY shown on non-whitelisted panel revisions!
+        mExpOcBox = new LinearLayout(this);
+        mExpOcBox.setOrientation(LinearLayout.VERTICAL);
+        mExpOcBox.setBackground(roundedBox(0xFF171324, 0xFFD97706, 10));
+        mExpOcBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        expLp.topMargin = dp(10);
+        mExpOcBox.setLayoutParams(expLp);
+        mExpOcBox.setVisibility(View.GONE);
+
+        LinearLayout expRow = new LinearLayout(this);
+        expRow.setOrientation(LinearLayout.HORIZONTAL);
+        expRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        mTvExpOcTitle = new TextView(this);
+        mTvExpOcTitle.setText("🧪 Экспериментальный DDIC-разгон");
+        mTvExpOcTitle.setTextColor(0xFFFDE68A);
+        mTvExpOcTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        mTvExpOcTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        mTvExpOcTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mSwExpOc = new Switch(this);
+        mUpdatingExpOcUi = true;
+        mSwExpOc.setChecked(mExpOcEnabled);
+        mUpdatingExpOcUi = false;
+        mSwExpOc.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (mUpdatingExpOcUi) {
+                    return;
+                }
+                applyExpDdicOcSetting(isChecked);
+            }
+        });
+
+        expRow.addView(mTvExpOcTitle);
+        expRow.addView(mSwExpOc);
+        mExpOcBox.addView(expRow);
+
+        mTvExpOcStatus = new TextView(this);
+        mTvExpOcStatus.setTextColor(TEXT_MUTED);
+        mTvExpOcStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams expStLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        expStLp.topMargin = dp(4);
+        mTvExpOcStatus.setLayoutParams(expStLp);
+        mExpOcBox.addView(mTvExpOcStatus);
+
+        mTvExpOcDesc = new TextView(this);
+        mTvExpOcDesc.setText("Отображается только для ревизий панелей вне проверенного списка. Перед записью модуль строго проверяет сигнатуру DDIC (0x0A, 0x60, Page 0x22) и сохраняет заводские байты вашей матрицы — при несовпадении запись отменяется без риска.");
+        mTvExpOcDesc.setTextColor(TEXT_MUTED);
+        mTvExpOcDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        LinearLayout.LayoutParams expDLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        expDLp.topMargin = dp(4);
+        mTvExpOcDesc.setLayoutParams(expDLp);
+        mExpOcBox.addView(mTvExpOcDesc);
+
+        card.addView(mExpOcBox);
+
         // Quick Settings Tile section (status bar shade shortcut)
         card.addView(makeSectionLabel("Плитка «Частота Гц» в шторке (тап — смена, удержание — окно выбора):", 10));
         int[] qsVals = new int[]{RefreshRateTileService.TAP_MODE_CYCLE, RefreshRateTileService.TAP_MODE_PICKER};
@@ -901,12 +1213,21 @@ public class SettingsActivity extends Activity {
             b.setTextColor(inCycle ? Color.WHITE : TEXT_MUTED);
         }
         if (mTvQuickRateState != null) {
+            boolean expOc = isExperimentalOcActiveUi();
             if (softOc == 200 && mQuickRateHz == 200) {
                 mTvQuickRateState.setTextColor(0xFFFCA5A5);
-                mTvQuickRateState.setText("Активен разгон DDIC 200 Гц (199.7 Гц · панель OP16 AA688 · база DRM 185 Гц).");
+                mTvQuickRateState.setText(
+                    expOc
+                        ? "Активен эксперим. разгон DDIC 200 Гц (199.7 Гц · база DRM 185 Гц)."
+                        : "Активен разгон DDIC 200 Гц (199.7 Гц · панель OP16 AA688 · база DRM 185 Гц)."
+                );
             } else if (softOc == 185 && mQuickRateHz == 185) {
                 mTvQuickRateState.setTextColor(0xFFFCA5A5);
-                mTvQuickRateState.setText("Активен разгон DDIC 185 Гц (185.5 Гц · панель OP15 AA601 · база DRM 165 Гц).");
+                mTvQuickRateState.setText(
+                    expOc
+                        ? "Активен эксперим. разгон DDIC 185 Гц (185.5 Гц · база DRM 165 Гц)."
+                        : "Активен разгон DDIC 185 Гц (185.5 Гц · панель OP15 AA601 · база DRM 165 Гц)."
+                );
             } else if (mQuickRateHz == 0) {
                 mTvQuickRateState.setTextColor(0xFF86EFAC);
                 mTvQuickRateState.setText("Активен «Автовыбор» (настраивается карточкой ниже · LTPO 1 Гц).");
@@ -1291,6 +1612,104 @@ public class SettingsActivity extends Activity {
         }, "OP16Ltpo144Cfg").start();
     }
 
+    private void updateExperimentalOcBox(PanelInfoHelper.Info info) {
+        if (mExpOcBox == null) {
+            return;
+        }
+        boolean show = (info != null && info.hasRoot && !info.isOfficialOcPanel && info.expCandidateOcHz > 0);
+        if (!show) {
+            mExpOcBox.setVisibility(View.GONE);
+            return;
+        }
+        mExpOcBox.setVisibility(View.VISIBLE);
+        String panelLabel = !info.shortPanelName.isEmpty() ? info.shortPanelName : info.panelId;
+        if (mTvExpOcTitle != null) {
+            mTvExpOcTitle.setText("🧪 Эксперим. DDIC-разгон (" + info.expCandidateOcHz + " Гц · " + panelLabel + ")");
+        }
+        if (mSwExpOc != null) {
+            mUpdatingExpOcUi = true;
+            mSwExpOc.setChecked(mExpOcEnabled);
+            mUpdatingExpOcUi = false;
+        }
+        if (mTvExpOcStatus != null) {
+            String regTxt = (info.expCandidateOcHz == 200)
+                ? ("D8=" + (info.regD8.isEmpty() ? "нет чтения" : ("[" + info.regD8 + "]")))
+                : ("D9=" + (info.regD9.isEmpty() ? "нет чтения" : ("[" + info.regD9 + "]")));
+            if (mExpOcEnabled && info.expSignatureMatches) {
+                mTvExpOcStatus.setTextColor(0xFF86EFAC);
+                mTvExpOcStatus.setText("✓ ВКЛЮЧЁН · " + regTxt + " совместим! Доступен режим " + info.expCandidateOcHz + " Гц и RAM-фикс.");
+            } else if (mExpOcEnabled) {
+                mTvExpOcStatus.setTextColor(0xFFFDE047);
+                mTvExpOcStatus.setText("⚠️ Включён, но " + regTxt + " не совпал — защита DDIC заблокирует запись. Скопируйте дамп автору.");
+            } else if (info.expSignatureMatches) {
+                mTvExpOcStatus.setTextColor(0xFF93C5FD);
+                mTvExpOcStatus.setText("✓ Сигнатура " + regTxt + " совместима с " + info.expCandidateOcHz + " Гц DDIC OC! Можно включить для теста.");
+            } else {
+                mTvExpOcStatus.setTextColor(0xFFFDBA74);
+                mTvExpOcStatus.setText("⚠️ Сигнатура " + regTxt + " отличается от проверенных (запись в DDIC защищена проверкой префикса).");
+            }
+        }
+    }
+
+    private void applyExpDdicOcSetting(final boolean enabled) {
+        mExpOcEnabled = enabled;
+        final int prevSoftOc = mSoftOcHz;
+        if (mSwExpOc != null) {
+            mSwExpOc.setEnabled(false);
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (!enabled && prevSoftOc > 0 && mQuickRateHz == prevSoftOc) {
+                    int baseHz = (prevSoftOc == 200) ? 185 : 165;
+                    RefreshRateTileService.applyRateSync(SettingsActivity.this, baseHz);
+                }
+                final boolean ok = writeGlobalInt(RefreshRateUnlockHook.KEY_EXP_DDIC_OC, enabled ? 1 : 0);
+                if (ok) {
+                    try {
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(PanelInfoHelper.PREF_EXP_OC_ENABLED, enabled)
+                            .apply();
+                    } catch (Throwable ignored) {
+                    }
+                    RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
+                }
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mSwExpOc != null) {
+                            mSwExpOc.setEnabled(true);
+                        }
+                        if (ok) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                enabled
+                                    ? "✓ Экспериментальный DDIC-разгон включён (для первого запуска сделайте мягкий ребут)"
+                                    : "Экспериментальный DDIC-разгон отключён",
+                                Toast.LENGTH_LONG
+                            ).show();
+                            int nextSoftOc = RefreshRateTileService.getSoftOcHz(SettingsActivity.this);
+                            if (nextSoftOc != mSoftOcHz && !isFinishing()) {
+                                recreate();
+                            } else {
+                                updateExperimentalOcBox(mLastPanelInfo);
+                                refreshDeviceInfo();
+                            }
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "Нужен Root (su), чтобы переключить экспериментальный DDIC-разгон",
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16ExpOcCfg").start();
+    }
+
     private LinearLayout buildVideoAppCard() {
         LinearLayout card = makeCard("🎬 Видеоплееры (YouTube и др.)");
 
@@ -1526,7 +1945,11 @@ public class SettingsActivity extends Activity {
             } else if (mode == 7) {
                 mQuickRateHz = (choice == 185 && mSoftOcHz == 185) ? 185 : 165;
             } else if (mode == 8) {
-                mQuickRateHz = (choice == 200 && mSoftOcHz == 200) ? 200 : 185;
+                if (getMaxSupportedDrmHz() < 180) {
+                    mQuickRateHz = (choice == 185 && mSoftOcHz == 185) ? 185 : 165;
+                } else {
+                    mQuickRateHz = (choice == 200 && mSoftOcHz == 200) ? 200 : 185;
+                }
             } else {
                 mQuickRateHz = choice;
             }
@@ -1540,10 +1963,14 @@ public class SettingsActivity extends Activity {
                 mVideoAppHz = 0;
             }
             mLtpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
+            mExpOcEnabled = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_EXP_DDIC_OC, 0) != 0;
         } catch (Throwable ignored) {
         }
         renderQuickRateUi();
         renderExtraPolicyCards();
+        if (mLastPanelInfo != null) {
+            updateExperimentalOcBox(mLastPanelInfo);
+        }
     }
 
     private void renderExtraPolicyCards() {
@@ -2117,20 +2544,15 @@ public class SettingsActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        String panel = GitHubUpdater.runSu("cat /sys/kernel/oplus_display/panel_id 2>/dev/null");
-        if (panel.startsWith("OK:")) {
-            String pid = panel.substring(3).trim();
-            String pidLow = pid.toLowerCase(Locale.US);
-            final boolean aa688 = pidLow.startsWith("5c 04 00");
-            final boolean aa601 = pidLow.startsWith("98 04 01");
-            try {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(PREF_PANEL_IS_AA688, aa688)
-                    .putBoolean(PREF_PANEL_IS_AA601, aa601)
-                    .apply();
-            } catch (Throwable ignored) {
+        final PanelInfoHelper.Info pInfo = PanelInfoHelper.collect(this, getMaxSupportedDrmHz());
+        mLastPanelInfo = pInfo;
+        mUi.post(new Runnable() {
+            @Override
+            public void run() {
+                updateExperimentalOcBox(pInfo);
             }
+        });
+        if (pInfo.hasRoot) {
             final int detectedSoftOc = RefreshRateTileService.getSoftOcHz(this);
             if (detectedSoftOc != mSoftOcHz) {
                 RefreshRateTileService.requestTileRefresh(this);
@@ -2143,15 +2565,7 @@ public class SettingsActivity extends Activity {
                     }
                 });
             }
-            String panelTag;
-            if (detectedSoftOc == 200) {
-                panelTag = " (OP16 AA688 · 200 Гц OC ✓)";
-            } else if (detectedSoftOc == 185) {
-                panelTag = " (OP15 AA601 · 185 Гц OC ✓)";
-            } else {
-                panelTag = " (штатные + OC DTBO)";
-            }
-            sb.append("Panel ID: ").append(pid).append(panelTag);
+            sb.append(PanelInfoHelper.formatSummaryLines(pInfo));
             if (detectedSoftOc > 0) {
                 int effMode = curMode;
                 if (curLowPower && curPsHz == -1) {
@@ -2167,9 +2581,10 @@ public class SettingsActivity extends Activity {
                 boolean ocActive = (curLowPower && curPsHz == detectedSoftOc)
                     || ((!curLowPower || curPsHz == -1) && effMode == 0 && curAutoHz == detectedSoftOc)
                     || ((!curLowPower || curPsHz == -1) && effMode == baseModeId && curChoice == detectedSoftOc);
+                String expTag = pInfo.isOfficialOcPanel ? "" : " · эксперим.";
                 String ocDetail = (detectedSoftOc == 200)
-                    ? (ocActive ? "АКТИВЕН (199.7 Гц · reg 00 dd)" : "выкл (штатная сетка · reg 00 ee)")
-                    : (ocActive ? "АКТИВЕН (185.5 Гц · reg 00 e1)" : "выкл (штатная сетка · reg 00 fc)");
+                    ? (ocActive ? ("АКТИВЕН (199.7 Гц · reg 00 dd" + expTag + ")") : ("выкл (штатная сетка · reg 00 ee" + expTag + ")"))
+                    : (ocActive ? ("АКТИВЕН (185.5 Гц · reg 00 e1" + expTag + ")") : ("выкл (штатная сетка · reg 00 fc" + expTag + ")"));
                 sb.append("\nDDIC ").append(detectedSoftOc).append(" Гц OC: ").append(ocDetail);
                 SfVsyncPatcher.Result sfRes = SfVsyncPatcher.queryStatus(this);
                 sb.append("\nVSyncPredictor ").append(detectedSoftOc).append(" Гц: ");
@@ -2198,6 +2613,12 @@ public class SettingsActivity extends Activity {
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");
         }
+        List<ConflictDetector.Item> conflicts = mLastConflicts;
+        if (conflicts != null && !conflicts.isEmpty()) {
+            sb.append("\nКонфликты: найдено ").append(conflicts.size()).append(" (см. карточку сверху)");
+        } else {
+            sb.append("\nКонфликты: не найдены ✓");
+        }
         return sb.toString();
     }
 
@@ -2206,33 +2627,66 @@ public class SettingsActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                List<ConflictDetector.Item> liveConflicts = ConflictDetector.scan(SettingsActivity.this);
+                mLastConflicts = liveConflicts;
                 StringBuilder dump = new StringBuilder();
                 dump.append("=== OP15/16 Hz Unlock v").append(GitHubUpdater.getLocalVersionName(SettingsActivity.this))
                     .append(" (").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                     .append(", Android ").append(Build.VERSION.RELEASE).append(") ===\n");
                 dump.append(buildBasicDiagnostics()).append("\n\n");
 
+                dump.append("[Conflicts]\n");
+                if (liveConflicts == null || liveConflicts.isEmpty()) {
+                    dump.append("none\n");
+                } else {
+                    for (ConflictDetector.Item c : liveConflicts) {
+                        dump.append(c.kind.name()).append(" | ").append(c.id).append(" | ").append(c.title)
+                            .append(" | active=").append(c.activeConfirmed).append('\n');
+                    }
+                }
+
                 String rootDump = GitHubUpdater.runSu(
-                    "echo '[oplus_display]'; "
+                    "echo '[Panel CMDLINE & DT]'; "
+                        + "CMDLINE=$(cat /proc/cmdline 2>/dev/null); "
+                        + "DSI0=$(printf '%s\\n' \"$CMDLINE\" | tr ' ' '\\n' | grep -m1 'msm_drm.dsi_display0='); "
+                        + "TP0=$(printf '%s\\n' \"$CMDLINE\" | tr ' ' '\\n' | grep -m1 'touch_panel0='); "
+                        + "echo \"$DSI0\"; echo \"$TP0\"; "
+                        + "PNAME=$(printf '%s' \"$DSI0\" | sed -n 's/^msm_drm.dsi_display0=\\([^:]*\\).*/\\1/p'); "
+                        + "PDIR=''; "
+                        + "if [ -n \"$PNAME\" ]; then "
+                        + "  for b in /proc/device-tree/soc/qcom,mdss_mdp* /sys/firmware/devicetree/base/soc/qcom,mdss_mdp*; do "
+                        + "    if [ -d \"$b/$PNAME\" ]; then PDIR=\"$b/$PNAME\"; break; fi; "
+                        + "  done; "
+                        + "fi; "
+                        + "if [ -n \"$PDIR\" ]; then "
+                        + "  echo \"dt_vendor=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-vendor-name\" 2>/dev/null) mfg=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-manufacture\" 2>/dev/null) type=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-panel-type\" 2>/dev/null)\"; "
+                        + "fi; "
+                        + "echo '[oplus_display]'; "
                         + "echo \"panel_id=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\"; "
                         + "echo \"dump_info=$(cat /sys/kernel/oplus_display/dump_info 2>/dev/null)\"; "
                         + "echo \"adfr_config=$(cat /sys/kernel/oplus_display/adfr_config 2>/dev/null)\"; "
                         + "echo \"min_fps=$(cat /sys/kernel/oplus_display/min_fps 2>/dev/null)\"; "
+                        + "echo \"exp_ddic_oc=$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\"; "
                         + "echo '[DDIC Regs]'; "
                         + "W=/sys/kernel/oplus_display/write_panel_reg; "
                         + "PID_D=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
-                        + "case \"$PID_D\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*) "
-                        + "if [ -w \"$W\" ]; then "
+                        + "PROBE_D=0; "
+                        + "case \"$PID_D\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) PROBE_D=1;; esac; "
+                        + "case \"$PNAME\" in *_A00*) PROBE_D=1;; esac; "
+                        + "[ \"$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\" = '1' ] && PROBE_D=1; "
+                        + "if [ \"$PROBE_D\" = '1' ] && [ -w \"$W\" ]; then "
                         + "echo 'r 0a 1' > \"$W\"; P0A=$(cat \"$W\" 2>/dev/null); "
                         + "case \"$P0A\" in *9c*) "
+                        + "trap 'echo ff 5a a5 00 > \"$W\"' EXIT; "
                         + "echo 'r 60 1' > \"$W\"; R60=$(cat \"$W\" 2>/dev/null); "
                         + "echo 'r 7d 1' > \"$W\"; R7D=$(cat \"$W\" 2>/dev/null); "
                         + "echo 'ff 5a a5 22' > \"$W\"; "
                         + "echo 'r d8 7' > \"$W\"; RD8=$(cat \"$W\" 2>/dev/null); "
                         + "echo 'r d9 7' > \"$W\"; RD9=$(cat \"$W\" 2>/dev/null); "
                         + "echo 'ff 5a a5 00' > \"$W\"; "
+                        + "trap - EXIT; "
                         + "echo \"0A=[$P0A] 60=[$R60] 7D=[$R7D] D8=[$RD8] D9=[$RD9]\"; "
-                        + ";; *) echo \"0A=[$P0A]\";; esac; fi;; esac; "
+                        + ";; *) echo \"0A=[$P0A]\";; esac; fi; "
                         + "echo '[OplusPolicy]'; "
                         + "dumpsys oplusscreenmode 2>/dev/null | grep -E 'current mode=|mSupportMaxRefreshRate=|mCurrentPickMode=|mCurrentDefaultRateId|mCurrentPickRate=|adfr support=|PRIORITY_|Refresh rate changing' | head -n 25; "
                         + "echo '[TouchIdle]'; "

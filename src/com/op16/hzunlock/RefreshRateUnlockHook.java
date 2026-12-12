@@ -57,15 +57,18 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     public static final String KEY_POWERSAVE_HZ = "op16hz_powersave_hz";
     public static final String KEY_VIDEO_APP_HZ = "op16hz_video_app_hz_v2";
     public static final String KEY_LTPO_144_IDLE = "op16hz_ltpo_144_idle";
+    public static final String KEY_EXP_DDIC_OC = "op16hz_exp_ddic_oc";
 
     // Hardware paths for systemless DDIC OC:
     // - OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd: panel_id 5c 04 00 -> P22 0xD8 (185 -> 199.7 Hz)
     // - OnePlus 15 (CPH2747) AA601_P_7_A0020_dsc_cmd: panel_id 98 04 01 -> P22 0xD9 (165 -> 185.5 Hz)
+    // - OnePlus 15 alt rev (CPH2745) AD296_P_3_A0020: panel_id 67 04 00 (OP15 family OTI + optional experimental OC)
     private static final String PATH_WRITE_PANEL_REG = "/sys/kernel/oplus_display/write_panel_reg";
     private static final String PATH_PANEL_ID = "/sys/kernel/oplus_display/panel_id";
     private static final String PATH_POWER_STATUS = "/sys/kernel/oplus_display/power_status";
     private static final String AA688_PANEL_ID_PREFIX = "5c 04 00";
     private static final String AA601_PANEL_ID_PREFIX = "98 04 01";
+    private static final String OP15_ALT_PANEL_ID_PREFIX = "67 04 00";
 
     // Strictly hardcoded valid hex commands only (msm_drm.ko panics on empty/non-hex input)
     private static final String CMD_READ_0A = "r 0a 1\n";
@@ -199,6 +202,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile boolean sHasSubDropdown = false;
     private static volatile Boolean sIsAA688Panel = null;
     private static volatile Boolean sIsAA601Panel = null;
+    private static volatile Boolean sIsOp15FamilyPanel = null;
+    private static volatile boolean sExpDdicOcEnabled = false;
     private static volatile DdicOverclockController sDdicController = null;
     private static volatile Object sExternalRrMgr = null;
     private static volatile Object sPolicyImpl = null;
@@ -311,6 +316,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             if (!ltpo144 || sSettingMode != 4) {
                 sIdle144LtpoActive = false;
             }
+            sExpDdicOcEnabled = Settings.Global.getInt(cr, KEY_EXP_DDIC_OC, 0) != 0;
 
             boolean lowPower = Settings.Global.getInt(cr, "low_power", 0) == 1;
             boolean superPs = Settings.System.getInt(cr, "super_powersave_mode_state", 0) == 1;
@@ -799,13 +805,30 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return false;
     }
 
+    private static boolean isExpDdicOcEnabled(Context ctx) {
+        Context c = resolveAnyContext(ctx);
+        if (c != null) {
+            try {
+                boolean enabled = Settings.Global.getInt(c.getContentResolver(), KEY_EXP_DDIC_OC, 0) != 0;
+                sExpDdicOcEnabled = enabled;
+                return enabled;
+            } catch (Throwable ignored) {
+            }
+        }
+        return sExpDdicOcEnabled;
+    }
+
     private static int getSoftDdicOcHz(Context ctx) {
         int maxDrm = getMaxDrmHz(ctx);
-        if (isAA688Panel() && maxDrm >= 185 && !isHardwareDrmRate(ctx, 200)) {
-            return 200;
+        if (maxDrm >= 180 && maxDrm < 195 && !isHardwareDrmRate(ctx, 200)) {
+            if (isOfficialAA688Panel() || (isExpDdicOcEnabled(ctx) && !isOfficialAA601Panel())) {
+                return 200;
+            }
         }
-        if (isAA601Panel() && maxDrm >= 160 && maxDrm < 180 && !isHardwareDrmRate(ctx, 185)) {
-            return 185;
+        if (maxDrm >= 160 && maxDrm < 180 && !isHardwareDrmRate(ctx, 185)) {
+            if (isOfficialAA601Panel() || (isExpDdicOcEnabled(ctx) && !isOfficialAA688Panel())) {
+                return 185;
+            }
         }
         return 0;
     }
@@ -913,7 +936,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return customId;
         }
         if (hz == 185) {
-            return 8;
+            return (getMaxDrmHz(null) >= 180) ? 8 : 7;
         }
         Class<?> utilsCls = sRrUtilsClass;
         if (utilsCls != null) {
@@ -940,7 +963,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return customHz;
         }
         if (mode == 8) {
-            return 185.0f;
+            int maxDrm = getMaxDrmHz(null);
+            return (maxDrm >= 180) ? 185.0f : (float) maxDrm;
         }
         Class<?> utilsCls = sRrUtilsClass;
         if (utilsCls != null) {
@@ -1076,7 +1100,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean isAA688Panel() {
+    private static boolean isOfficialAA688Panel() {
         Boolean cached = sIsAA688Panel;
         if (cached != null) {
             return cached.booleanValue();
@@ -1096,7 +1120,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean isAA601Panel() {
+    private static boolean isOfficialAA601Panel() {
         Boolean cached = sIsAA601Panel;
         if (cached != null) {
             return cached.booleanValue();
@@ -1114,6 +1138,77 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Panel ID read failed: " + t);
             return false;
         }
+    }
+
+    private static boolean isAA688Panel() {
+        if (isOfficialAA688Panel()) {
+            return true;
+        }
+        int maxDrm = getMaxDrmHz(null);
+        return isExpDdicOcEnabled(null) && !isOfficialAA601Panel() && maxDrm >= 180 && maxDrm < 195;
+    }
+
+    private static boolean isAA601Panel() {
+        if (isOfficialAA601Panel()) {
+            return true;
+        }
+        int maxDrm = getMaxDrmHz(null);
+        return isExpDdicOcEnabled(null) && !isOfficialAA688Panel() && maxDrm >= 160 && maxDrm < 180;
+    }
+
+    private static boolean isOp15FamilyPanel() {
+        if (isOfficialAA601Panel()) {
+            return true;
+        }
+        Boolean cached = sIsOp15FamilyPanel;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        try {
+            String panelId = normalizeHex(readSysfs(PATH_PANEL_ID));
+            if (panelId.isEmpty()) {
+                return false;
+            }
+            boolean match = panelId.startsWith(AA601_PANEL_ID_PREFIX)
+                || panelId.startsWith(OP15_ALT_PANEL_ID_PREFIX);
+            if (!match) {
+                try {
+                    String cmdline = readSysfs("/proc/cmdline");
+                    if (cmdline.contains("_A0020_")) {
+                        match = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            sIsOp15FamilyPanel = Boolean.valueOf(match);
+            XposedBridge.log(TAG + "Panel ID='" + panelId + "' -> OP15 family (OTI guard)=" + match);
+            return match;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String extract7ByteTail(String normalizedHex) {
+        if (normalizedHex == null) {
+            return null;
+        }
+        String[] parts = normalizedHex.split(" ");
+        if (parts.length < 7) {
+            return null;
+        }
+        for (int i = 0; i < 7; i++) {
+            if (parts[i].length() != 2) {
+                return null;
+            }
+            for (int j = 0; j < 2; j++) {
+                char c = parts[i].charAt(j);
+                boolean isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                if (!isHex) {
+                    return null;
+                }
+            }
+        }
+        return parts[2] + " " + parts[3] + " " + parts[4] + " " + parts[5] + " " + parts[6];
     }
 
     private static boolean isPanelPowerOn() {
@@ -1163,33 +1258,46 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 if (curD8.isEmpty() || curD8.startsWith("00 00 00 00")) {
                     return SYNC_NOT_READY;
                 }
-                boolean isStock = curD8.startsWith(D8_PREFIX_STOCK);
-                boolean isKnownOc = curD8.startsWith(D8_PREFIX_200HZ)
-                    || curD8.startsWith(D8_PREFIX_LEGACY_DC)
-                    || curD8.startsWith(D8_PREFIX_LEGACY_DE);
+                boolean isOfficial = isOfficialAA688Panel();
+                boolean isStock = isOfficial ? curD8.startsWith(D8_PREFIX_STOCK) : curD8.startsWith("00 ee 00 10");
+                boolean isKnownOc = isOfficial
+                    ? (curD8.startsWith(D8_PREFIX_200HZ)
+                        || curD8.startsWith(D8_PREFIX_LEGACY_DC)
+                        || curD8.startsWith(D8_PREFIX_LEGACY_DE))
+                    : curD8.startsWith("00 dd 00 10");
                 if (!isStock && !isKnownOc) {
                     XposedBridge.log(TAG + "DDIC guard abort (" + reason + "): unexpected P22 0xD8='" + curD8 + "'");
                     return SYNC_ABORTED;
                 }
 
+                String tail = isOfficial ? "00 10 24 1a 15" : extract7ByteTail(curD8);
+                if (tail == null) {
+                    XposedBridge.log(TAG + "DDIC guard abort (" + reason + "): malformed P22 0xD8='" + curD8 + "'");
+                    return SYNC_ABORTED;
+                }
+                String exactOc = "00 dd " + tail;
+                String exactStock = "00 ee " + tail;
+                String cmdOc = isOfficial ? CMD_SET_D8_200HZ : ("d8 " + exactOc + "\n");
+                String cmdStock = isOfficial ? CMD_SET_D8_STOCK : ("d8 " + exactStock + "\n");
+
                 if (enable200Hz) {
-                    if (curD8.startsWith(D8_EXACT_200HZ)) {
+                    if (curD8.startsWith(exactOc)) {
                         return SYNC_OK_ALREADY;
                     }
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_SET_D8_200HZ);
+                    writeSysfs(PATH_WRITE_PANEL_REG, cmdOc);
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_D8);
                     String verify = normalizeHex(readSysfs(PATH_WRITE_PANEL_REG));
                     XposedBridge.log(TAG + "DDIC 200Hz APPLIED (" + reason + "): " + curD8 + " -> " + verify);
-                    return verify.startsWith(D8_EXACT_200HZ) ? SYNC_OK_APPLIED : SYNC_NOT_READY;
+                    return verify.startsWith(exactOc) ? SYNC_OK_APPLIED : SYNC_NOT_READY;
                 } else {
-                    if (curD8.startsWith(D8_EXACT_STOCK)) {
+                    if (curD8.startsWith(exactStock)) {
                         return SYNC_OK_ALREADY;
                     }
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_SET_D8_STOCK);
+                    writeSysfs(PATH_WRITE_PANEL_REG, cmdStock);
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_D8);
                     String verify = normalizeHex(readSysfs(PATH_WRITE_PANEL_REG));
                     XposedBridge.log(TAG + "DDIC 200Hz REVERTED (" + reason + "): " + curD8 + " -> " + verify);
-                    return verify.startsWith(D8_EXACT_STOCK) ? SYNC_OK_APPLIED : SYNC_NOT_READY;
+                    return verify.startsWith(exactStock) ? SYNC_OK_APPLIED : SYNC_NOT_READY;
                 }
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "applyDdicAA688_200Hz(" + enable200Hz + ", " + reason + ") error: " + t);
@@ -1250,31 +1358,46 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 if (curD9.isEmpty() || curD9.startsWith("00 00 00 00")) {
                     return SYNC_NOT_READY;
                 }
-                boolean isStock = curD9.startsWith(D9_PREFIX_STOCK);
-                boolean isKnownOc = curD9.startsWith(D9_PREFIX_185HZ)
-                    || curD9.startsWith(D9_PREFIX_MID)
-                    || curD9.startsWith(D9_PREFIX_LEGACY_EE)
-                    || curD9.startsWith(D9_PREFIX_ALT_E2);
+                boolean isOfficial = isOfficialAA601Panel();
+                boolean isStock = isOfficial ? curD9.startsWith(D9_PREFIX_STOCK) : curD9.startsWith("00 fc 11 10");
+                boolean isKnownOc = isOfficial
+                    ? (curD9.startsWith(D9_PREFIX_185HZ)
+                        || curD9.startsWith(D9_PREFIX_MID)
+                        || curD9.startsWith(D9_PREFIX_LEGACY_EE)
+                        || curD9.startsWith(D9_PREFIX_ALT_E2))
+                    : (curD9.startsWith("00 e1 11 10") || curD9.startsWith("00 f0 11 10"));
                 if (!isStock && !isKnownOc) {
                     XposedBridge.log(TAG + "DDIC guard abort (" + reason + "): unexpected P22 0xD9='" + curD9 + "'");
                     return SYNC_ABORTED;
                 }
 
-                if (enable185Hz && curD9.startsWith(D9_EXACT_185HZ) && sLastAppliedAA601Oc) {
+                String tail = isOfficial ? "11 10 30 18 18" : extract7ByteTail(curD9);
+                if (tail == null) {
+                    XposedBridge.log(TAG + "DDIC guard abort (" + reason + "): malformed P22 0xD9='" + curD9 + "'");
+                    return SYNC_ABORTED;
+                }
+                String exactOc = "00 e1 " + tail;
+                String exactMid = "00 f0 " + tail;
+                String exactStock = "00 fc " + tail;
+                String cmdMid = isOfficial ? CMD_SET_D9_MID : ("d9 " + exactMid + "\n");
+                String cmdOc = isOfficial ? CMD_SET_D9_185HZ : ("d9 " + exactOc + "\n");
+                String cmdStock = isOfficial ? CMD_SET_D9_STOCK : ("d9 " + exactStock + "\n");
+
+                if (enable185Hz && curD9.startsWith(exactOc) && sLastAppliedAA601Oc) {
                     sAA601PendingRevertOn165 = false;
                     return SYNC_OK_ALREADY;
                 }
-                if (!enable185Hz && !sLastAppliedAA601Oc && !sAA601PendingRevertOn165 && curD9.startsWith(D9_EXACT_STOCK)) {
+                if (!enable185Hz && !sLastAppliedAA601Oc && !sAA601PendingRevertOn165 && curD9.startsWith(exactStock)) {
                     return SYNC_OK_ALREADY;
                 }
                 // Bidirectional 2-step 110 ms ramp via 0xF0 (5.75 ms) strictly inside 0x60 == 06:
                 // - UP   (165 -> 185.5 Hz): 00 fc -> 00 f0 (110 ms) -> 00 e1 (-5.0% / -6.2%)
                 // - DOWN (185.5 -> 165 Hz): 00 e1 -> 00 f0 (110 ms) -> 00 fc (+6.7% / +5.0%)
                 // Always restore Page 0x00 before sleeping and re-verify 0x0A==9c & 0x60==06 after sleep.
-                boolean needMidRamp = !curD9.startsWith(D9_PREFIX_MID)
-                    && (enable185Hz || !curD9.startsWith(D9_EXACT_STOCK) || sLastAppliedAA601Oc || sAA601PendingRevertOn165);
+                boolean needMidRamp = !curD9.startsWith("00 f0 11 10")
+                    && (enable185Hz || !curD9.startsWith(exactStock) || sLastAppliedAA601Oc || sAA601PendingRevertOn165);
                 if (needMidRamp) {
-                    writeSysfs(PATH_WRITE_PANEL_REG, CMD_SET_D9_MID);
+                    writeSysfs(PATH_WRITE_PANEL_REG, cmdMid);
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_PAGE_00);
                     page22Entered = false;
                     try {
@@ -1301,8 +1424,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     writeSysfs(PATH_WRITE_PANEL_REG, CMD_PAGE_22);
                     page22Entered = true;
                 }
-                String targetCmd = enable185Hz ? CMD_SET_D9_185HZ : CMD_SET_D9_STOCK;
-                String targetExact = enable185Hz ? D9_EXACT_185HZ : D9_EXACT_STOCK;
+                String targetCmd = enable185Hz ? cmdOc : cmdStock;
+                String targetExact = enable185Hz ? exactOc : exactStock;
                 writeSysfs(PATH_WRITE_PANEL_REG, targetCmd);
                 writeSysfs(PATH_WRITE_PANEL_REG, CMD_READ_D9);
                 String verify = normalizeHex(readSysfs(PATH_WRITE_PANEL_REG));
@@ -1381,12 +1504,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (sWantDdicOc) {
             return true;
         }
-        // On OnePlus 15 (AA601), OPlusExternalRefreshRateManager (TouchIdle/OTI) aggressively drops
-        // even actively animating surfaces (e.g. UfoHzTest) to 55.2/60.2/72.2 Hz ~1s after finger
-        // release across fixed 90/120/144/165 Hz modes (unlike OP16 AA688).
+        // On OnePlus 15 (AA601 / AD296 / A0020 family), OPlusExternalRefreshRateManager (TouchIdle/OTI)
+        // aggressively drops even actively animating surfaces (e.g. UfoHzTest) to 55.2/60.2/72.2 Hz ~1s after
+        // finger release across fixed 90/120/144/165 Hz modes (unlike OP16 AA688).
         // Pausing OTI on explicit fixed modes >=90 Hz matches OP16 behavior while preserving hardware
         // LTPO ADFR (min_fps=1 on static screen) as well as stock Auto (mode=0) and 60 Hz (mode=2).
-        if (!isAA601Panel()) {
+        if (!isOp15FamilyPanel()) {
             return false;
         }
         if (sPowerSaveActive && sPowerSaveHz == 0) {
@@ -1752,6 +1875,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_AUTO_KEEP_60), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_VIDEO_APP_HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_LTPO_144_IDLE), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_EXP_DDIC_OC), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_TRIGGER_C), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_CAP_HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_BATTERY_LEVEL_PCT), false, policyCfgObserver);
@@ -2300,7 +2424,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.19)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.20)...");
 
         Class<?> coreClsForPrio = null;
         Class<?> voteClsForPrio = null;
@@ -2340,7 +2464,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         int id = (Integer) param.args[0];
-                        if (id == 8) {
+                        if (id == 8 && getMaxDrmHz(null) >= 180) {
                             param.setResult(Float.valueOf(185.0f));
                         } else if (id >= 9) {
                             float customHz = getCustomDtboHzForId(id);
@@ -2354,7 +2478,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         float rate = (Float) param.args[0];
-                        if (Math.abs(rate - 185.0f) < 1.0f) {
+                        if (Math.abs(rate - 185.0f) < 1.0f && getMaxDrmHz(null) >= 180) {
                             param.setResult(Integer.valueOf(8));
                             return;
                         }
@@ -2700,6 +2824,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
                             int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
                             int effMode = resolveEffectiveSettingMode(cr, rawMode);
+                            if (effMode == 8 && getMaxDrmHz(ctx) < 180) {
+                                effMode = 7;
+                            }
                             int prevMode = sSettingMode;
                             if (pickMode != effMode) {
                                 XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", effMode);
@@ -2784,6 +2911,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             reloadPolicyConfigs(cr);
                             int rawMode = getSecureIntUser0(cr, KEY_REFRESH_MODE, pickMode);
                             int effMode = resolveEffectiveSettingMode(cr, rawMode);
+                            if (effMode == 8 && getMaxDrmHz(ctx) < 180) {
+                                effMode = 7;
+                            }
                             if (pickMode != effMode && (isUnlockedHighMode(effMode) || (sPowerSaveActive && sPowerSaveHz != 0))) {
                                 XposedHelpers.setIntField(param.thisObject, "mCurrentPickMode", effMode);
                                 try {
@@ -3294,7 +3424,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.19)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.20)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
@@ -3337,7 +3467,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             int baseHz = getSoftDdicBaseDrmHz(null);
                             param.setResult(Integer.valueOf(baseHz == 185 ? 8 : 7));
                         } else if (hz == 185) {
-                            param.setResult(Integer.valueOf(8));
+                            param.setResult(Integer.valueOf(getMaxDrmHz(null) >= 180 ? 8 : 7));
                         } else if (hz == 165) {
                             param.setResult(Integer.valueOf(7));
                         } else if (hz == 144) {

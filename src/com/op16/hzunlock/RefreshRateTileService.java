@@ -251,15 +251,22 @@ public class RefreshRateTileService extends TileService {
         if (ctx == null) {
             return false;
         }
+        int maxDrm = getMaxSupportedDrmHz(ctx);
+        if (maxDrm < 180 || maxDrm >= 195) {
+            return false;
+        }
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            if (sp.getBoolean(PREF_PANEL_IS_AA688, false)) {
+                return true;
+            }
+            if (sp.getBoolean(PanelInfoHelper.PREF_EXP_OC_ENABLED, false)) {
+                return true;
+            }
             if (sp.contains(PREF_PANEL_IS_AA688)) {
-                return sp.getBoolean(PREF_PANEL_IS_AA688, false);
+                return false;
             }
         } catch (Throwable ignored) {
-        }
-        if (getMaxSupportedDrmHz(ctx) < 185) {
-            return false;
         }
         String model = (Build.MODEL != null) ? Build.MODEL : "";
         String device = (Build.DEVICE != null) ? Build.DEVICE : "";
@@ -277,8 +284,11 @@ public class RefreshRateTileService extends TileService {
         }
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            if (sp.contains(PREF_PANEL_IS_AA601)) {
-                return sp.getBoolean(PREF_PANEL_IS_AA601, false);
+            if (sp.getBoolean(PREF_PANEL_IS_AA601, false)) {
+                return true;
+            }
+            if (sp.getBoolean(PanelInfoHelper.PREF_EXP_OC_ENABLED, false)) {
+                return true;
             }
         } catch (Throwable ignored) {
         }
@@ -362,6 +372,9 @@ public class RefreshRateTileService extends TileService {
                 return (choice == 185 && isOp15185HzCapable(ctx)) ? 185 : 165;
             }
             if (mode == 8) {
+                if (getMaxSupportedDrmHz(ctx) < 180) {
+                    return (choice == 185 && isOp15185HzCapable(ctx)) ? 185 : 165;
+                }
                 return (choice == 200 && isOp16200HzCapable(ctx)) ? 200 : 185;
             }
             return choice;

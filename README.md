@@ -48,7 +48,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.19.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.20.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable the recommended targets in Scope:
    - **System Framework** (`system_server` on Vector v2.2+ / LSPosed v2.2.2+, and/or **System Framework / Android System** `system`)
@@ -99,6 +99,8 @@ Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`
 
 ## Changelog
 
+- **v2.20** — Conflict detector with 1-tap disable for competing Xposed / KernelSU / Magisk refresh-rate modules; support for OnePlus 15 `CPH2745` (`panel_id = 67 04 00` / `AD296_P_3_A0020`) + `mode=8` clamp fix; detailed panel hardware diagnostics (DT name, vendor, DDIC IC, revision, PCB, SN, touch controller, DSI clock, read-only Page 0x22 registers); safe OFF-by-default experimental DDIC OC toggle for non-whitelisted panel revisions.
+- **v2.19** — Smart Video Idle LTPO (`60 Hz` lock on 60 fps video with full `120/144/165/185/200 Hz` scroll in YouTube and video apps) + `144 → 1 Hz` Smart Idle LTPO (v2.18).
 - **v2.0** — Universal **OnePlus 15 & OnePlus 16** support: dynamic hardware/DTBO rate detection (`120/144/165` on stock OP15, `185/195+ Hz` on OC DTBO OP15 via `OplusRefreshRateUtils` hooks, `120/144/165/185/200 Hz` on OP16 `AA688`), ColorOS 16 no-dropdown fallback, locale-aware `Hz`/`Гц` labels.
 - **v1.7** — Raised thermal refresh-rate threshold to `45.0 °C` (`43.5 °C` release hysteresis) with strict `120 Hz` minimum floor and `≥ 50.0 °C` stock safety valve.
 - **v1.6** — Refined OP16 DDIC OC timing from `0xDC` (`4.986 ms`) to `0xDD` (`5.008 ms` / `199.7 Hz`, safely above DT `transfer-time-us=5000 µs`), achieving **0 dropped frames** over 4500+ consecutive frames in native UFO test.

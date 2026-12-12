@@ -11,7 +11,7 @@ BT="$SDK/build-tools/37.0.0"
 ANDROID_JAR="$SDK/platforms/android-35/android.jar"
 OUT="$DIR/build"
 KEYSTORE="/Users/tsifrokayf/Desktop/OnePlus16/HzFixer/hzfix.jks"
-FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.19.apk"
+FINAL_APK="/Users/tsifrokayf/Desktop/OnePlus16/OP16HzUnlock-2.20.apk"
 NDK_CLANG="$(ls -d "$SDK"/ndk/*/toolchains/llvm/prebuilt/darwin-*/bin/aarch64-linux-android30-clang 2>/dev/null | tail -n 1 || true)"
 
 rm -rf "$OUT"
