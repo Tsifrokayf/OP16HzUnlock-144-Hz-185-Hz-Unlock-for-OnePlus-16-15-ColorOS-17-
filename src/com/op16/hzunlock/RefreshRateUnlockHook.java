@@ -20,6 +20,7 @@ import android.provider.Settings;
 import android.util.SparseArray;
 import android.view.Display;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -203,6 +204,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile Boolean sIsAA688Panel = null;
     private static volatile Boolean sIsAA601Panel = null;
     private static volatile Boolean sIsOp15FamilyPanel = null;
+    private static volatile Boolean sHasFf5aA5Protocol = null;
     private static volatile boolean sExpDdicOcEnabled = false;
     private static volatile DdicOverclockController sDdicController = null;
     private static volatile Object sExternalRrMgr = null;
@@ -1001,7 +1003,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return customId;
         }
         if (hz == 185) {
-            return 8;
+            return (getMaxDrmHz(null) >= 180) ? 8 : 7;
         }
         if (settingsUtilsCls != null) {
             try {
@@ -1140,12 +1142,97 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean hasConfirmedFf5aA5Protocol() {
+        if (isOfficialAA688Panel() || isOfficialAA601Panel()) {
+            return true;
+        }
+        Boolean cached = sHasFf5aA5Protocol;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        boolean matched = false;
+        try {
+            String cmdline = readSysfs("/proc/cmdline");
+            String panelNode = "";
+            int idx = cmdline.indexOf("msm_drm.dsi_display0=");
+            if (idx >= 0) {
+                int s = idx + "msm_drm.dsi_display0=".length();
+                int e = s;
+                while (e < cmdline.length()) {
+                    char c = cmdline.charAt(e);
+                    if (c == ':' || c == ' ' || c == '\t' || c == '\n') {
+                        break;
+                    }
+                    e++;
+                }
+                panelNode = cmdline.substring(s, e).trim();
+            }
+            if (!panelNode.isEmpty()) {
+                String[] dtBases = new String[]{
+                    "/proc/device-tree/soc",
+                    "/sys/firmware/devicetree/base/soc"
+                };
+                outer:
+                for (String base : dtBases) {
+                    File socDir = new File(base);
+                    File[] children = socDir.listFiles();
+                    if (children == null) {
+                        continue;
+                    }
+                    for (File mdp : children) {
+                        if (mdp == null || !mdp.getName().startsWith("qcom,mdss_mdp")) {
+                            continue;
+                        }
+                        File timingsDir = new File(new File(mdp, panelNode), "qcom,mdss-dsi-display-timings");
+                        File[] timings = timingsDir.listFiles();
+                        if (timings == null) {
+                            continue;
+                        }
+                        for (File t : timings) {
+                            File sw = new File(t, "qcom,mdss-dsi-timing-switch-command");
+                            if (!sw.isFile() || sw.length() < 6 || sw.length() > 4096) {
+                                continue;
+                            }
+                            try (FileInputStream fis = new FileInputStream(sw)) {
+                                byte[] buf = new byte[(int) sw.length()];
+                                int n = fis.read(buf);
+                                for (int i = 0; i + 2 < n; i++) {
+                                    if ((buf[i] & 0xFF) == 0xFF && (buf[i + 1] & 0xFF) == 0x5A && (buf[i + 2] & 0xFF) == 0xA5) {
+                                        matched = true;
+                                        break outer;
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }
+            if (!matched) {
+                String pid = normalizeHex(readSysfs(PATH_PANEL_ID));
+                if (pid.startsWith(OP15_ALT_PANEL_ID_PREFIX)
+                    || panelNode.contains("_A00")
+                    || panelNode.contains("_A01")
+                    || panelNode.contains("_A02")) {
+                    matched = true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        sHasFf5aA5Protocol = Boolean.valueOf(matched);
+        XposedBridge.log(TAG + "Experimental DDIC ff 5a a5 protocol check=" + matched);
+        return matched;
+    }
+
     private static boolean isAA688Panel() {
         if (isOfficialAA688Panel()) {
             return true;
         }
         int maxDrm = getMaxDrmHz(null);
-        return isExpDdicOcEnabled(null) && !isOfficialAA601Panel() && maxDrm >= 180 && maxDrm < 195;
+        return isExpDdicOcEnabled(null)
+            && !isOfficialAA601Panel()
+            && maxDrm >= 180 && maxDrm < 195
+            && hasConfirmedFf5aA5Protocol();
     }
 
     private static boolean isAA601Panel() {
@@ -1153,12 +1240,18 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return true;
         }
         int maxDrm = getMaxDrmHz(null);
-        return isExpDdicOcEnabled(null) && !isOfficialAA688Panel() && maxDrm >= 160 && maxDrm < 180;
+        return isExpDdicOcEnabled(null)
+            && !isOfficialAA688Panel()
+            && maxDrm >= 160 && maxDrm < 180
+            && hasConfirmedFf5aA5Protocol();
     }
 
     private static boolean isOp15FamilyPanel() {
         if (isOfficialAA601Panel()) {
             return true;
+        }
+        if (isOfficialAA688Panel()) {
+            return false;
         }
         Boolean cached = sIsOp15FamilyPanel;
         if (cached != null) {
@@ -1166,9 +1259,6 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         }
         try {
             String panelId = normalizeHex(readSysfs(PATH_PANEL_ID));
-            if (panelId.isEmpty()) {
-                return false;
-            }
             boolean match = panelId.startsWith(AA601_PANEL_ID_PREFIX)
                 || panelId.startsWith(OP15_ALT_PANEL_ID_PREFIX);
             if (!match) {
@@ -1180,8 +1270,17 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {
                 }
             }
+            if (!match) {
+                // Any non-AA688 ColorOS/OxygenOS 144 Hz / 165 Hz panel (OP15 revisions, OP15R/Ace 6T,
+                // OP15T, Ace 6, Ace 5 Ultra, Turbo 6/6V, Nord 5, Pad 2 Pro/3) benefits from the same
+                // OTI anti-drop guard on explicit fixed high modes (while preserving Auto/60Hz/Video/ADFR 1Hz).
+                int maxDrm = getMaxDrmHz(null);
+                if (maxDrm >= 140 && maxDrm < 180) {
+                    match = true;
+                }
+            }
             sIsOp15FamilyPanel = Boolean.valueOf(match);
-            XposedBridge.log(TAG + "Panel ID='" + panelId + "' -> OP15 family (OTI guard)=" + match);
+            XposedBridge.log(TAG + "Panel ID='" + panelId + "' -> OP15/144-165Hz family (OTI guard)=" + match);
             return match;
         } catch (Throwable ignored) {
             return false;
@@ -2424,7 +2523,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OP15/OP16 v2.20)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.21)...");
 
         Class<?> coreClsForPrio = null;
         Class<?> voteClsForPrio = null;
@@ -3424,7 +3523,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OP15/OP16 v2.20)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.21)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";

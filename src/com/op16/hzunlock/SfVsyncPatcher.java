@@ -128,11 +128,38 @@ public final class SfVsyncPatcher {
 
     private static boolean checkBootServiceInstalled() {
         String out = GitHubUpdater.runSu(
-            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.20' "
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.21' "
                 + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
         );
         return out.startsWith("OK:") && out.contains("YES");
     }
+
+    /**
+     * Universal resolution-safe SurfaceFlinger mode flush for ANY OnePlus device/panel:
+     * picks an alternate mode inside the EXACT SAME resolution group as the active mode,
+     * toggles alt -> cur -> -1 (80 ms) so VSyncPredictor shrinks its history ring buffer immediately
+     * without hardcoding mode IDs (works on OP15, OP16, OP15R, OP15T, Ace 6/6T, Turbo 6/7, etc.).
+     */
+    private static final String DYNAMIC_SF_FLUSH_SH =
+        "SF_M=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr='); "
+            + "cur_id=$(printf '%s' \"$SF_M\" | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p'); "
+            + "cur_grp=$(printf '%s' \"$SF_M\" | sed -n 's/.*group=\\([0-9]*\\).*/\\1/p'); "
+            + "if [ -n \"$cur_id\" ]; then "
+            + "  alt_id=''; "
+            + "  if [ -n \"$cur_grp\" ]; then "
+            + "    alt_id=$(dumpsys SurfaceFlinger 2>/dev/null | grep -E \"id=[0-9]+,.*group=${cur_grp},\" | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p' | grep -vx \"$cur_id\" | head -n1); "
+            + "  fi; "
+            + "  if [ -z \"$alt_id\" ]; then "
+            + "    case \"$cur_id\" in 6) alt_id=5;; 13) alt_id=12;; 5) alt_id=1;; *) alt_id=0;; esac; "
+            + "  fi; "
+            + "  if [ -n \"$alt_id\" ] && [ \"$alt_id\" != \"$cur_id\" ]; then "
+            + "    service call SurfaceFlinger 1035 i32 \"$alt_id\" >/dev/null 2>&1; "
+            + "    sleep 0.08; "
+            + "    service call SurfaceFlinger 1035 i32 \"$cur_id\" >/dev/null 2>&1; "
+            + "    sleep 0.05; "
+            + "    service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
+            + "  fi; "
+            + "fi";
 
     public static Result queryStatus(Context ctx) {
         String bin = resolveBinaryPath(ctx);
@@ -154,7 +181,7 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock v2.20 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + rate-guarded validate)\n"
+                + "# OP16HzUnlock v2.21 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + universal dynamic group flush)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
@@ -167,14 +194,7 @@ public final class SfVsyncPatcher {
                 + "      out=$(\"$BIN\" --apply 2>&1)\n"
                 + "      case \"$out\" in\n"
                 + "        *APPLIED*)\n"
-                + "          cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p')\n"
-                + "          if [ \"$cur_id\" = '6' ]; then\n"
-                + "            service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
-                + "          elif [ \"$cur_id\" = '13' ]; then\n"
-                + "            service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
-                + "          elif [ \"$cur_id\" = '5' ]; then\n"
-                + "            service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1\n"
-                + "          fi\n"
+                + "          " + DYNAMIC_SF_FLUSH_SH + "\n"
                 + "          exit 0\n"
                 + "          ;;\n"
                 + "        *ALREADY_PATCHED*)\n"
@@ -225,11 +245,8 @@ public final class SfVsyncPatcher {
         String cmd = "out=$(" + shQuote(bin) + " --apply 2>&1); rc=$?; echo \"$out\"; "
             + "if [ $rc -eq 0 ]; then "
             + "case \"$out\" in *APPLIED*) "
-            + "cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p'); "
-            + "if [ \"$cur_id\" = '6' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
-            + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
-            + "elif [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi "
-            + ";; esac; "
+            + DYNAMIC_SF_FLUSH_SH
+            + " ;; esac; "
             + "fi; exit $rc";
 
         String out = GitHubUpdater.runSu(cmd);
@@ -297,14 +314,13 @@ public final class SfVsyncPatcher {
                     } else if (st.state == State.PATCHED && flushAfterDdicSwitch) {
                         String flushCmd =
                             "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
-                                + "cur_id=$(dumpsys SurfaceFlinger --vsync 2>/dev/null | grep -m1 'mDisplayModePtr=' | sed -n 's/.*id=\\([0-9]*\\).*/\\1/p'); "
-                                + "case \"$pid_p\" in "
-                                + "5c\\ 04\\ 00*|5C\\ 04\\ 00*) "
-                                + "if [ \"$cur_id\" = '6' ]; then service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 6 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; "
-                                + "elif [ \"$cur_id\" = '13' ]; then service call SurfaceFlinger 1035 i32 12 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 13 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
-                                + "98\\ 04\\ 01*) "
-                                + "if [ \"$cur_id\" = '5' ]; then service call SurfaceFlinger 1035 i32 1 >/dev/null 2>&1; sleep 0.08; service call SurfaceFlinger 1035 i32 5 >/dev/null 2>&1; sleep 0.05; service call SurfaceFlinger 1035 i32 -1 >/dev/null 2>&1; fi ;; "
-                                + "esac";
+                                + "exp_p=$(settings get global op16hz_exp_ddic_oc 2>/dev/null); "
+                                + "ALLOW=0; "
+                                + "case \"$pid_p\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*) ALLOW=1;; esac; "
+                                + "[ \"$exp_p\" = '1' ] && ALLOW=1; "
+                                + "if [ \"$ALLOW\" = '1' ]; then "
+                                + DYNAMIC_SF_FLUSH_SH
+                                + "; fi";
                         GitHubUpdater.runSu(flushCmd);
                     }
                 } catch (Throwable ignored) {

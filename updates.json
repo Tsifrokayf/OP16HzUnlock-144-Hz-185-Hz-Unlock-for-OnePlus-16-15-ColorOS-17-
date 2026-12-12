@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.20",
-  "versionCode": 29,
+  "version": "2.21",
+  "versionCode": 30,
   "updated_at": "2026-12-12",
-  "file": "OP16HzUnlock-2.20.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.20/OP16HzUnlock-2.20.apk",
-  "changelog": "1) Детектор конфликтующих модулей: автоматически находит сторонние LSPosed/Vector-модули герцовки и активные KernelSU/Magisk-модули (включая подмену ADFR XML) и предлагает отключить их в 1 тап прямо из приложения (для комбайнов вроде LuckyTool/Oxygen Customizer выводит мягкую подсказку). 2) Поддержка новой ревизии панели OnePlus 15 CPH2745 (panel_id 67 04 00 / AD296_P_3_A0020): добавлена защита от провалов TouchIdle/OTI и исправлен баг залипания mode=8 на 165-Гц панелях (теперь 185↔165 Гц больше не осциллируют). 3) Подробная диагностика панели: модель DT, поставщик, DDIC IC, ревизия, PCB, SN, контроллер тача, частота DSI-шины, transfer-time-us, ADFR, min_fps и безопасное чтение регистров Page 0x22 в карточке и дампе. 4) Экспериментальный DDIC-разгон: для ревизий панелей вне проверенного списка автоматически появляется отдельный тумблер (выкл по умолчанию) с жёсткой проверкой сигнатуры DDIC и сохранением заводских байт матрицы — при несовпадении запись безопасно отменяется."
+  "file": "OP16HzUnlock-2.21.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.21/OP16HzUnlock-2.21.apk",
+  "changelog": "1) Универсальная поддержка других моделей OnePlus с родственными панелями BOE X3/X4 / Tianma (15R, 15T, Ace 6, Ace 6T, Ace 6 Pro, Turbo 6/6V/7, Ace 5 Ultra, Nord 5, Pad 2 Pro/3, а также 120-Гц модели OnePlus 13/13T/13R/Ace 5 Pro для плитки, Автовыбора, термо/заряд/эконом и умного YouTube). 2) Математическая проверка протокола DDIC (ff 5a a5) напрямую из Device Tree (qcom,mdss-dsi-timing-switch-command) перед чтением/экспериментальным разгоном Page 0x22. 3) Универсальный динамический сброс VSyncPredictor по группе разрешения SurfaceFlinger без привязки к жёстким mode ID (работает на любых OnePlus, включая экспериментальные панели). 4) Защита TouchIdle/OTI расширена на все 144/165-Гц ColorOS/OxygenOS-матрицы."
 }

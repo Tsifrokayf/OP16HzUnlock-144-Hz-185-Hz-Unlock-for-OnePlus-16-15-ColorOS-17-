@@ -1635,15 +1635,16 @@ public class SettingsActivity extends Activity {
             String regTxt = (info.expCandidateOcHz == 200)
                 ? ("D8=" + (info.regD8.isEmpty() ? "нет чтения" : ("[" + info.regD8 + "]")))
                 : ("D9=" + (info.regD9.isEmpty() ? "нет чтения" : ("[" + info.regD9 + "]")));
+            String protoTxt = info.ddicUsesFf5aA5 ? " · DT ff5aa5 ✓" : "";
             if (mExpOcEnabled && info.expSignatureMatches) {
                 mTvExpOcStatus.setTextColor(0xFF86EFAC);
-                mTvExpOcStatus.setText("✓ ВКЛЮЧЁН · " + regTxt + " совместим! Доступен режим " + info.expCandidateOcHz + " Гц и RAM-фикс.");
+                mTvExpOcStatus.setText("✓ ВКЛЮЧЁН · " + regTxt + protoTxt + " совместим! Доступен режим " + info.expCandidateOcHz + " Гц и RAM-фикс.");
             } else if (mExpOcEnabled) {
                 mTvExpOcStatus.setTextColor(0xFFFDE047);
                 mTvExpOcStatus.setText("⚠️ Включён, но " + regTxt + " не совпал — защита DDIC заблокирует запись. Скопируйте дамп автору.");
             } else if (info.expSignatureMatches) {
                 mTvExpOcStatus.setTextColor(0xFF93C5FD);
-                mTvExpOcStatus.setText("✓ Сигнатура " + regTxt + " совместима с " + info.expCandidateOcHz + " Гц DDIC OC! Можно включить для теста.");
+                mTvExpOcStatus.setText("✓ Сигнатура " + regTxt + protoTxt + " совместима с " + info.expCandidateOcHz + " Гц DDIC OC! Можно включить для теста.");
             } else {
                 mTvExpOcStatus.setTextColor(0xFFFDBA74);
                 mTvExpOcStatus.setText("⚠️ Сигнатура " + regTxt + " отличается от проверенных (запись в DDIC защищена проверкой префикса).");
@@ -2658,8 +2659,14 @@ public class SettingsActivity extends Activity {
                         + "    if [ -d \"$b/$PNAME\" ]; then PDIR=\"$b/$PNAME\"; break; fi; "
                         + "  done; "
                         + "fi; "
+                        + "FF5A_D=0; "
                         + "if [ -n \"$PDIR\" ]; then "
                         + "  echo \"dt_vendor=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-vendor-name\" 2>/dev/null) mfg=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-manufacture\" 2>/dev/null) type=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-panel-type\" 2>/dev/null)\"; "
+                        + "  for sw in \"$PDIR/qcom,mdss-dsi-display-timings\"/timing*/qcom,mdss-dsi-timing-switch-command; do "
+                        + "    [ -f \"$sw\" ] || continue; "
+                        + "    if od -An -tx1 \"$sw\" 2>/dev/null | tr '\\n' ' ' | tr -s ' ' | grep -qi 'ff 5a a5'; then FF5A_D=1; break; fi; "
+                        + "  done; "
+                        + "  echo \"dt_ff5aa5=$FF5A_D\"; "
                         + "fi; "
                         + "echo '[oplus_display]'; "
                         + "echo \"panel_id=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\"; "
@@ -2672,8 +2679,8 @@ public class SettingsActivity extends Activity {
                         + "PID_D=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
                         + "PROBE_D=0; "
                         + "case \"$PID_D\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) PROBE_D=1;; esac; "
-                        + "case \"$PNAME\" in *_A00*) PROBE_D=1;; esac; "
-                        + "[ \"$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\" = '1' ] && PROBE_D=1; "
+                        + "case \"$PNAME\" in *_A00*|*_A01*|*_A02*) PROBE_D=1;; esac; "
+                        + "[ \"$FF5A_D\" = '1' ] && PROBE_D=1; "
                         + "if [ \"$PROBE_D\" = '1' ] && [ -w \"$W\" ]; then "
                         + "echo 'r 0a 1' > \"$W\"; P0A=$(cat \"$W\" 2>/dev/null); "
                         + "case \"$P0A\" in *9c*) "

@@ -52,6 +52,7 @@ public final class PanelInfoHelper {
         public boolean isOfficialAA601 = false;
         public boolean isOfficialOcPanel = false;
         public boolean isOp15Family = false;
+        public boolean ddicUsesFf5aA5 = false;
         public boolean expSignatureMatches = false;
         public int expCandidateOcHz = 0;
         public String ocCompatibilityNote = "";
@@ -203,19 +204,30 @@ public final class PanelInfoHelper {
                 + "  echo \"DTMFG=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-manufacture\" 2>/dev/null)\"; "
                 + "  echo \"DTTYPE=$(tr -d '\\0' < \"$PDIR/oplus,mdss-dsi-panel-type\" 2>/dev/null)\"; "
                 + "  TDIR=''; "
-                + "  for t in timing@sdc_fhd_185 timing@sdc_fhd_165 timing@sdc_fhd_144 timing@sdc_fhd_120; do "
+                + "  for t in timing@sdc_fhd_185 timing@sdc_fhd_165 timing@sdc_fhd_144 timing@sdc_fhd_120 timing@oplus_fhd_165 timing@oplus_fhd_144 timing@oplus_fhd_120; do "
                 + "    if [ -d \"$PDIR/qcom,mdss-dsi-display-timings/$t\" ]; then TDIR=\"$PDIR/qcom,mdss-dsi-display-timings/$t\"; break; fi; "
                 + "  done; "
+                + "  if [ -z \"$TDIR\" ]; then "
+                + "    for t in \"$PDIR/qcom,mdss-dsi-display-timings\"/timing*; do "
+                + "      [ -d \"$t\" ] && TDIR=\"$t\" && break; "
+                + "    done; "
+                + "  fi; "
                 + "  if [ -n \"$TDIR\" ]; then "
                 + "    echo \"TCLK=$(od -An -tx1 \"$TDIR/qcom,mdss-dsi-panel-clockrate\" 2>/dev/null | tr -d ' \\n')\"; "
                 + "    echo \"TXFER=$(od -An -tx1 \"$TDIR/qcom,mdss-mdp-transfer-time-us\" 2>/dev/null | tr -d ' \\n')\"; "
                 + "  fi; "
+                + "  FF5A=0; "
+                + "  for sw in \"$PDIR/qcom,mdss-dsi-display-timings\"/timing*/qcom,mdss-dsi-timing-switch-command; do "
+                + "    [ -f \"$sw\" ] || continue; "
+                + "    if od -An -tx1 \"$sw\" 2>/dev/null | tr '\\n' ' ' | tr -s ' ' | grep -qi 'ff 5a a5'; then FF5A=1; break; fi; "
+                + "  done; "
+                + "  echo \"FF5A=$FF5A\"; "
                 + "fi; "
                 + "W=/sys/kernel/oplus_display/write_panel_reg; "
                 + "PROBE_DDIC=0; "
                 + "case \"$PID\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) PROBE_DDIC=1 ;; esac; "
-                + "case \"$PNAME\" in *_A00*) PROBE_DDIC=1 ;; esac; "
-                + "[ \"$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\" = '1' ] && PROBE_DDIC=1; "
+                + "case \"$PNAME\" in *_A00*|*_A01*|*_A02*) PROBE_DDIC=1 ;; esac; "
+                + "[ \"$FF5A\" = '1' ] && PROBE_DDIC=1; "
                 + "if [ \"$PROBE_DDIC\" = '1' ] && [ -w \"$W\" ]; then "
                 + "  echo 'r 0a 1' > \"$W\"; P0A=$(cat \"$W\" 2>/dev/null); "
                 + "  echo \"R0A=$P0A\"; "
@@ -271,6 +283,8 @@ public final class PanelInfoHelper {
                 info.maxClockHz = parseHexBe(v);
             } else if ("TXFER".equals(k)) {
                 info.maxTransferUs = (int) parseHexBe(v);
+            } else if ("FF5A".equals(k)) {
+                info.ddicUsesFf5aA5 = "1".equals(v);
             } else if ("R0A".equals(k)) {
                 info.reg0A = normalizeHex(v);
             } else if ("R60".equals(k)) {
@@ -307,8 +321,12 @@ public final class PanelInfoHelper {
         info.isOfficialOcPanel = (info.isAA688 && maxDrmHz >= 185)
             || (info.isOfficialAA601 && maxDrmHz >= 160 && maxDrmHz < 180);
         boolean isKnownOp15Alt = pidLow.startsWith("67 04 00")
-            || (info.dtNodeName != null && info.dtNodeName.contains("_A0020_"));
+            || (info.dtNodeName != null && info.dtNodeName.contains("_A0020_"))
+            || (!info.isAA688 && maxDrmHz >= 140 && maxDrmHz < 180);
         info.isOp15Family = info.isOfficialAA601 || isKnownOp15Alt;
+        if (info.isAA688 || info.isOfficialAA601) {
+            info.ddicUsesFf5aA5 = true;
+        }
 
         boolean expEnabled = false;
         if (ctx != null) {
@@ -340,10 +358,14 @@ public final class PanelInfoHelper {
             if (info.expSignatureMatches) {
                 info.ocCompatibilityNote = expEnabled
                     ? "Эксперим. 185 Гц OC ВКЛ (D9 совместим ✓)"
-                    : "Новая ревизия OP15 · D9 совместим ✓ (доступен эксперим. тумблер)";
+                    : "Новая ревизия 165 Гц · D9 совместим ✓ (доступен эксперим. тумблер)";
             } else {
                 info.ocCompatibilityNote = "Не в списке OC (D9=" + (info.regD9.isEmpty() ? "нет чтения" : ("[" + info.regD9 + "]")) + ")";
             }
+        } else if (maxDrmHz >= 140 && maxDrmHz < 160) {
+            info.ocCompatibilityNote = "144 Гц панель · анлок 144 Гц, LTPO 144→1 Гц и умный YouTube ✓ (DDIC OC пока для 165/185 Гц)";
+        } else if (maxDrmHz >= 115 && maxDrmHz < 140) {
+            info.ocCompatibilityNote = "120 Гц панель · плитка, Автовыбор, термо/заряд/эконом и умный YouTube ✓";
         }
 
         if (ctx != null) {
@@ -431,6 +453,11 @@ public final class PanelInfoHelper {
             } else if (!info.regD9.isEmpty()) {
                 sb.append(" · D9=[").append(info.regD9).append(']');
             }
+            if (info.ddicUsesFf5aA5) {
+                sb.append(" · DT ff5aa5 ✓");
+            }
+        } else if (info.ddicUsesFf5aA5) {
+            sb.append("\nDDIC протокол: ff 5a a5 ✓");
         }
         if (!info.ocCompatibilityNote.isEmpty()) {
             sb.append("\nПрофиль OC: ").append(info.ocCompatibilityNote);
