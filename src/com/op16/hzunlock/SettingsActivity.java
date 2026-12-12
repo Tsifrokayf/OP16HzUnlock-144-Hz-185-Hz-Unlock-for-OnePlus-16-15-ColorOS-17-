@@ -810,7 +810,7 @@ public class SettingsActivity extends Activity {
         } else if (softOc == 185) {
             quickSubtitle = expOc
                 ? "Мгновенное переключение · 185 Гц = экспериментальный DDIC-разгон 185.5 Гц:"
-                : "Мгновенное переключение без захода в Настройки · 185 Гц = DDIC-разгон 185.5 Гц (OP15 AA601):";
+                : "Мгновенное переключение без захода в Настройки · 185 Гц = DDIC-разгон 185.5 Гц (OP15 AA601 / AD296):";
         } else {
             quickSubtitle = "Мгновенное переключение режима экрана без перезагрузки:";
         }
@@ -1226,7 +1226,7 @@ public class SettingsActivity extends Activity {
                 mTvQuickRateState.setText(
                     expOc
                         ? "Активен эксперим. разгон DDIC 185 Гц (185.5 Гц · база DRM 165 Гц)."
-                        : "Активен разгон DDIC 185 Гц (185.5 Гц · панель OP15 AA601 · база DRM 165 Гц)."
+                        : "Активен разгон DDIC 185 Гц (185.5 Гц · панель OP15 AA601 / AD296 · база DRM 165 Гц)."
                 );
             } else if (mQuickRateHz == 0) {
                 mTvQuickRateState.setTextColor(0xFF86EFAC);

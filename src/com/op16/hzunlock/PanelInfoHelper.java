@@ -156,24 +156,28 @@ public final class PanelInfoHelper {
         if (info == null) {
             return "";
         }
-        String v = info.dtVendor;
-        if (v == null || v.isEmpty()) {
-            v = info.dtManufacture;
+        String tpLow = (info.touchPanel != null) ? info.touchPanel.toLowerCase(Locale.US) : "";
+        if ("P_3".equals(info.vendorCode) || tpLow.endsWith(":boe")) {
+            return info.vendorCode.isEmpty() ? "BOE" : ("BOE (" + info.vendorCode + ")");
         }
-        if (v != null && !v.isEmpty()) {
+        if (tpLow.endsWith(":tianma")) {
+            return info.vendorCode.isEmpty() ? "Tianma" : ("Tianma (" + info.vendorCode + ")");
+        }
+        if ("P_7".equals(info.vendorCode)) {
+            return "Tianma / BOE (P_7)";
+        }
+        if ("P_B".equals(info.vendorCode)) {
+            return "BOE (P_B)";
+        }
+        String v = info.dtVendor;
+        if (v != null && !v.isEmpty() && !v.equals(info.ddicIc)) {
             if (!info.vendorCode.isEmpty() && !v.contains(info.vendorCode)) {
                 return v + " (" + info.vendorCode + ")";
             }
             return v;
         }
-        if ("P_3".equals(info.vendorCode)) {
-            return "BOE (P_3)";
-        }
-        if ("P_7".equals(info.vendorCode)) {
-            return "BOE / Tianma (P_7)";
-        }
-        if ("P_B".equals(info.vendorCode)) {
-            return "BOE (P_B)";
+        if (info.dtManufacture != null && !info.dtManufacture.isEmpty()) {
+            return info.dtManufacture;
         }
         return info.vendorCode;
     }
@@ -317,11 +321,11 @@ public final class PanelInfoHelper {
         }
 
         info.isAA688 = pidLow.startsWith("5c 04 00");
-        info.isOfficialAA601 = pidLow.startsWith("98 04 01");
+        boolean isAd296 = pidLow.startsWith("67 04 00");
+        info.isOfficialAA601 = pidLow.startsWith("98 04 01") || isAd296;
         info.isOfficialOcPanel = (info.isAA688 && maxDrmHz >= 185)
             || (info.isOfficialAA601 && maxDrmHz >= 160 && maxDrmHz < 180);
-        boolean isKnownOp15Alt = pidLow.startsWith("67 04 00")
-            || (info.dtNodeName != null && info.dtNodeName.contains("_A0020_"))
+        boolean isKnownOp15Alt = (info.dtNodeName != null && info.dtNodeName.contains("_A0020_"))
             || (!info.isAA688 && maxDrmHz >= 140 && maxDrmHz < 180);
         info.isOp15Family = info.isOfficialAA601 || isKnownOp15Alt;
         if (info.isAA688 || info.isOfficialAA601) {
@@ -339,9 +343,13 @@ public final class PanelInfoHelper {
         }
 
         if (info.isOfficialOcPanel) {
-            info.ocCompatibilityNote = info.isAA688
-                ? "Официальная панель OP16 AA688 · 200 Гц DDIC OC ✓"
-                : "Официальная панель OP15 AA601 · 185 Гц DDIC OC ✓";
+            if (info.isAA688) {
+                info.ocCompatibilityNote = "Официальная панель OP16 AA688 (BOE) · 200 Гц DDIC OC ✓";
+            } else if (isAd296) {
+                info.ocCompatibilityNote = "Официальная панель OP15 AD296 (BOE) · 185 Гц DDIC OC ✓";
+            } else {
+                info.ocCompatibilityNote = "Официальная панель OP15 AA601 · 185 Гц DDIC OC ✓";
+            }
         } else if (maxDrmHz >= 180 && maxDrmHz < 195) {
             info.expCandidateOcHz = 200;
             info.expSignatureMatches = isCompatibleOp16D8Signature(info.regD8);

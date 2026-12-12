@@ -128,7 +128,7 @@ public final class SfVsyncPatcher {
 
     private static boolean checkBootServiceInstalled() {
         String out = GitHubUpdater.runSu(
-            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.21' "
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.22' "
                 + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
         );
         return out.startsWith("OK:") && out.contains("YES");
@@ -181,12 +181,12 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock v2.21 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (N=4 + universal dynamic group flush)\n"
+                + "# OP16HzUnlock v2.22 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (OP16 AA688 + OP15 AA601/AD296 + exp)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
                 + "EXP=$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\n"
-                + "case \"$PID\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*) ;; *) [ \"$EXP\" = '1' ] || exit 0 ;; esac\n"
+                + "case \"$PID\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) ;; *) [ \"$EXP\" = '1' ] || exit 0 ;; esac\n"
                 + "(\n"
                 + "  i=0\n"
                 + "  while [ \"$i\" -lt 30 ]; do\n"
@@ -316,7 +316,7 @@ public final class SfVsyncPatcher {
                             "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
                                 + "exp_p=$(settings get global op16hz_exp_ddic_oc 2>/dev/null); "
                                 + "ALLOW=0; "
-                                + "case \"$pid_p\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*) ALLOW=1;; esac; "
+                                + "case \"$pid_p\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) ALLOW=1;; esac; "
                                 + "[ \"$exp_p\" = '1' ] && ALLOW=1; "
                                 + "if [ \"$ALLOW\" = '1' ]; then "
                                 + DYNAMIC_SF_FLUSH_SH

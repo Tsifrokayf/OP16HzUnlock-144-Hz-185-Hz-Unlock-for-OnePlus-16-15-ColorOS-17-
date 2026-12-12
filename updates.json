@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.21",
-  "versionCode": 30,
+  "version": "2.22",
+  "versionCode": 31,
   "updated_at": "2026-12-12",
-  "file": "OP16HzUnlock-2.21.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.21/OP16HzUnlock-2.21.apk",
-  "changelog": "1) Универсальная поддержка других моделей OnePlus с родственными панелями BOE X3/X4 / Tianma (15R, 15T, Ace 6, Ace 6T, Ace 6 Pro, Turbo 6/6V/7, Ace 5 Ultra, Nord 5, Pad 2 Pro/3, а также 120-Гц модели OnePlus 13/13T/13R/Ace 5 Pro для плитки, Автовыбора, термо/заряд/эконом и умного YouTube). 2) Математическая проверка протокола DDIC (ff 5a a5) напрямую из Device Tree (qcom,mdss-dsi-timing-switch-command) перед чтением/экспериментальным разгоном Page 0x22. 3) Универсальный динамический сброс VSyncPredictor по группе разрешения SurfaceFlinger без привязки к жёстким mode ID (работает на любых OnePlus, включая экспериментальные панели). 4) Защита TouchIdle/OTI расширена на все 144/165-Гц ColorOS/OxygenOS-матрицы."
+  "file": "OP16HzUnlock-2.22.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.22/OP16HzUnlock-2.22.apk",
+  "changelog": "1) Вторая ревизия OnePlus 15 CPH2745 (BOE AD296_P_3_A0020, panel_id 67 04 00) проверена вживую на 185.4 Гц (5.39 мс, ±0.05 мс) и переведена в официальный белый список — 185 Гц DDIC OC теперь доступен из коробки без экспериментального тумблера! 2) Исправлена калибровка VSyncPredictor сразу после перезагрузки: если телефон загрузился сразу в 185/200 Гц, BootUpdateReceiver автоматически выполняет сброс SurfaceFlinger после применения DDIC OC (больше не нужно переключать 120→185 Гц вручную). 3) Исправлен SELinux-фолбэк проверки протокола DDIC в процессе com.android.settings для экспериментальных панелей и улучшено определение поставщика матрицы (BOE / Tianma вместо кода DDIC A0020)."
 }

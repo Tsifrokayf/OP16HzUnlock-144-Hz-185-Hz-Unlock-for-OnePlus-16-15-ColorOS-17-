@@ -44,8 +44,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 | Status | Device(s) | Native DRM | Supported Features |
 | :--- | :--- | :---: | :--- |
 | **Verified (tested live)** | **OnePlus 16** (`PYB110`, panel `AA688`, `5c 04 00`) | `120 / 144 / 165 / 185 Hz` | Global unlock + **200 Hz (199.7 Hz) DDIC OC** + RAM `VSyncPredictor` fix + LTPO 1 Hz on all modes + Smart YouTube |
-| **Verified (tested live)** | **OnePlus 15** (`CPH2747` / `PLK110`, panel `AA601`, `98 04 01`) | `120 / 144 / 165 Hz` | Global unlock + **185 Hz (185.5 Hz) DDIC OC** + RAM `VSyncPredictor` fix + LTPO 165→1 Hz & 144→1 Hz + Smart YouTube |
-| **Experimental (untested OC)** | **OnePlus 15** alt revision (`CPH2745`, panel `67 04 00` / `AD296_P_3_A0020`) | `120 / 144 / 165 Hz` | Global 144/165 Hz unlock + OTI guard + LTPO 1 Hz; **185 Hz DDIC OC** available via OFF-by-default Experimental toggle (strict DT `ff 5a a5` + `P22 0xD9` signature guard) |
+| **Verified (tested live)** | **OnePlus 15** (`CPH2747` / `PLK110` `AA601` `98 04 01`, & `CPH2745` `AD296` BOE `67 04 00`) | `120 / 144 / 165 Hz` | Global unlock + **185 Hz (185.5 Hz) DDIC OC** + RAM `VSyncPredictor` fix + LTPO 165→1 Hz & 144→1 Hz + Smart YouTube |
 | **Experimental (untested)** | **OnePlus 15R / Ace 6T**, **OnePlus Ace 6**, **OnePlus 15T**, **OnePlus Turbo 6** (BOE X3 / 165 Hz) | `120 / 144 / 165 Hz` | Global 144/165 Hz unlock + OTI guard + LTPO 144/165→1 Hz + Smart YouTube + QS Tile; **185 Hz DDIC OC** auto-offered ONLY via Experimental toggle if DT `ff 5a a5` & `P22 0xD9` match |
 | **Experimental (untested)** | **OnePlus Turbo 7 / 7 Pro**, **OnePlus Ace 6 Pro** *(if equipped with 185 Hz BOE X4 panel)* | `120 / 144 / 165 / 185 Hz` | Global 144–185 Hz unlock + LTPO 1 Hz + Smart YouTube; **200 Hz DDIC OC** auto-offered ONLY via Experimental toggle if DT `ff 5a a5` & `P22 0xD8` match |
 | **Experimental (untested, no DDIC OC)** | **OnePlus Ace 5 Ultra**, **OnePlus Nord 5**, **OnePlus Turbo 6V**, **OnePlus Pad 2 Pro / Pad 3** | `120 / 144 Hz` | Global 144 Hz unlock + Smart `144 → 1 Hz` Idle LTPO + Smart YouTube + QS Tile + Thermal/Battery/PowerSave control (no DDIC OC) |
@@ -55,7 +54,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.21.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.22.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable the recommended targets in Scope:
    - **System Framework** (`system_server` on Vector v2.2+ / LSPosed v2.2.2+, and/or **System Framework / Android System** `system`)
@@ -106,6 +105,7 @@ Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`
 
 ## Changelog
 
+- **v2.22** — Promoted **OnePlus 15 `CPH2745` (`AD296_P_3_A0020` BOE, `panel_id = 67 04 00`)** to official out-of-the-box **185 Hz (185.5 Hz) DDIC OC** after live verification (`185.4 Hz / 5.39 ms / ±0.05 ms`); added automatic post-boot `SurfaceFlinger` VSync flush in `BootUpdateReceiver` when booting directly into 185/200 Hz; fixed `com.android.settings` SELinux fallback for experimental panels and improved BOE/Tianma vendor label detection.
 - **v2.21** — Universal OnePlus compatibility across sibling BOE X3/X4/Tianma models (15R, 15T, Ace 6/6T/6 Pro, Turbo 6/6V/7, Ace 5 Ultra, Nord 5, Pad 2 Pro/3, and 120 Hz models): mathematical DT `ff 5a a5` DDIC protocol verification from `qcom,mdss-dsi-timing-switch-command`, universal resolution-group-aware `SurfaceFlinger` VSync flush (no hardcoded mode IDs), and generalized `TouchIdle/OTI` guard for all 144/165 Hz ColorOS/OxygenOS panels.
 - **v2.20** — Conflict detector with 1-tap disable for competing Xposed / KernelSU / Magisk refresh-rate modules; support for OnePlus 15 `CPH2745` (`panel_id = 67 04 00` / `AD296_P_3_A0020`) + `mode=8` clamp fix; detailed panel hardware diagnostics (DT name, vendor, DDIC IC, revision, PCB, SN, touch controller, DSI clock, read-only Page 0x22 registers); safe OFF-by-default experimental DDIC OC toggle for non-whitelisted panel revisions.
 - **v2.19** — Smart Video Idle LTPO (`60 Hz` lock on 60 fps video with full `120/144/165/185/200 Hz` scroll in YouTube and video apps) + `144 → 1 Hz` Smart Idle LTPO (v2.18).

@@ -62,14 +62,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
     // Hardware paths for systemless DDIC OC:
     // - OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd: panel_id 5c 04 00 -> P22 0xD8 (185 -> 199.7 Hz)
-    // - OnePlus 15 (CPH2747) AA601_P_7_A0020_dsc_cmd: panel_id 98 04 01 -> P22 0xD9 (165 -> 185.5 Hz)
-    // - OnePlus 15 alt rev (CPH2745) AD296_P_3_A0020: panel_id 67 04 00 (OP15 family OTI + optional experimental OC)
+    // - OnePlus 15 (CPH2747 / PLK110) AA601_P_7_A0020_dsc_cmd: panel_id 98 04 01 -> P22 0xD9 (165 -> 185.5 Hz)
+    // - OnePlus 15 (CPH2745) AD296_P_3_A0020_dsc_cmd (BOE): panel_id 67 04 00 -> P22 0xD9 (165 -> 185.5 Hz, live-verified 185.4 Hz / 5.39 ms)
     private static final String PATH_WRITE_PANEL_REG = "/sys/kernel/oplus_display/write_panel_reg";
     private static final String PATH_PANEL_ID = "/sys/kernel/oplus_display/panel_id";
     private static final String PATH_POWER_STATUS = "/sys/kernel/oplus_display/power_status";
     private static final String AA688_PANEL_ID_PREFIX = "5c 04 00";
     private static final String AA601_PANEL_ID_PREFIX = "98 04 01";
-    private static final String OP15_ALT_PANEL_ID_PREFIX = "67 04 00";
+    private static final String AD296_PANEL_ID_PREFIX = "67 04 00";
 
     // Strictly hardcoded valid hex commands only (msm_drm.ko panics on empty/non-hex input)
     private static final String CMD_READ_0A = "r 0a 1\n";
@@ -1132,9 +1132,10 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             if (panelId.isEmpty()) {
                 return false;
             }
-            boolean match = panelId.startsWith(AA601_PANEL_ID_PREFIX);
+            boolean match = panelId.startsWith(AA601_PANEL_ID_PREFIX)
+                || panelId.startsWith(AD296_PANEL_ID_PREFIX);
             sIsAA601Panel = Boolean.valueOf(match);
-            XposedBridge.log(TAG + "Panel ID='" + panelId + "' -> OP15 AA601 185Hz OC=" + match);
+            XposedBridge.log(TAG + "Panel ID='" + panelId + "' -> OP15 AA601/AD296 185Hz OC=" + match);
             return match;
         } catch (Throwable t) {
             XposedBridge.log(TAG + "Panel ID read failed: " + t);
@@ -1151,9 +1152,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return cached.booleanValue();
         }
         boolean matched = false;
+        boolean cmdlineReadable = false;
+        String panelNode = "";
         try {
             String cmdline = readSysfs("/proc/cmdline");
-            String panelNode = "";
+            if (!cmdline.isEmpty()) {
+                cmdlineReadable = true;
+            }
             int idx = cmdline.indexOf("msm_drm.dsi_display0=");
             if (idx >= 0) {
                 int s = idx + "msm_drm.dsi_display0=".length();
@@ -1167,6 +1172,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 }
                 panelNode = cmdline.substring(s, e).trim();
             }
+        } catch (Throwable ignored) {
+        }
+        try {
             if (!panelNode.isEmpty()) {
                 String[] dtBases = new String[]{
                     "/proc/device-tree/soc",
@@ -1208,19 +1216,27 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     }
                 }
             }
-            if (!matched) {
+        } catch (Throwable ignored) {
+        }
+        if (!matched) {
+            try {
                 String pid = normalizeHex(readSysfs(PATH_PANEL_ID));
-                if (pid.startsWith(OP15_ALT_PANEL_ID_PREFIX)
+                if (pid.startsWith(AD296_PANEL_ID_PREFIX)
                     || panelNode.contains("_A00")
                     || panelNode.contains("_A01")
                     || panelNode.contains("_A02")) {
                     matched = true;
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
+        }
+        if (!matched && !cmdlineReadable && isExpDdicOcEnabled(null)) {
+            // Unprivileged Settings UI process cannot read /proc/cmdline or DT under SELinux;
+            // allow menu entry when experimental OC is explicitly enabled (system_server still enforces DT proof).
+            matched = true;
         }
         sHasFf5aA5Protocol = Boolean.valueOf(matched);
-        XposedBridge.log(TAG + "Experimental DDIC ff 5a a5 protocol check=" + matched);
+        XposedBridge.log(TAG + "Experimental DDIC ff 5a a5 protocol check=" + matched + " (cmdline=" + cmdlineReadable + ")");
         return matched;
     }
 
@@ -1260,7 +1276,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         try {
             String panelId = normalizeHex(readSysfs(PATH_PANEL_ID));
             boolean match = panelId.startsWith(AA601_PANEL_ID_PREFIX)
-                || panelId.startsWith(OP15_ALT_PANEL_ID_PREFIX);
+                || panelId.startsWith(AD296_PANEL_ID_PREFIX);
             if (!match) {
                 try {
                     String cmdline = readSysfs("/proc/cmdline");
@@ -2523,7 +2539,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.21)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.22)...");
 
         Class<?> coreClsForPrio = null;
         Class<?> voteClsForPrio = null;
@@ -3523,7 +3539,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.21)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.22)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
