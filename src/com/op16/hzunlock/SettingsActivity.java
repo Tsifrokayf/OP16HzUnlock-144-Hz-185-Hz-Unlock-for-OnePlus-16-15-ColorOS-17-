@@ -93,6 +93,10 @@ public class SettingsActivity extends Activity {
     private TextView mTvLtpo144Status;
     private boolean mUpdatingLtpo144Ui = false;
     private boolean mLtpo144Idle = true;
+    private Switch mSwEcoRender;
+    private TextView mTvEcoRenderStatus;
+    private boolean mUpdatingEcoUi = false;
+    private boolean mEcoRenderMode = true;
     private LinearLayout mConflictCard;
     private LinearLayout mConflictListContainer;
     private volatile List<ConflictDetector.Item> mLastConflicts = Collections.emptyList();
@@ -122,7 +126,7 @@ public class SettingsActivity extends Activity {
     private final List<Integer> mThermalCapValues = new ArrayList<>();
     private TextView mTvThermalHeader;
     private TextView mTvThermalState;
-    private int mThermalTriggerC = 45;
+    private int mThermalTriggerC = 0;
     private int mThermalCapHz = 120;
 
     private final List<Button> mBatPctButtons = new ArrayList<>();
@@ -1036,6 +1040,69 @@ public class SettingsActivity extends Activity {
             card.addView(ltpo144Box);
         }
 
+        // Eco Render Mode toggle (ON by default): keeps stock ColorOS OTI + adaptive min_refresh_rate=0 in everyday apps
+        LinearLayout ecoBox = new LinearLayout(this);
+        ecoBox.setOrientation(LinearLayout.VERTICAL);
+        ecoBox.setBackground(roundedBox(0xFF0E1420, BORDER_CARD, 10));
+        ecoBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams ecoLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ecoLp.topMargin = dp(10);
+        ecoBox.setLayoutParams(ecoLp);
+
+        LinearLayout ecoRow = new LinearLayout(this);
+        ecoRow.setOrientation(LinearLayout.HORIZONTAL);
+        ecoRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView ecoTitle = new TextView(this);
+        ecoTitle.setText("🌿 Энергоэффективный рендер (OTI + адапт. min)");
+        ecoTitle.setTextColor(TEXT_MAIN);
+        ecoTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ecoTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        ecoTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mSwEcoRender = new Switch(this);
+        mUpdatingEcoUi = true;
+        mSwEcoRender.setChecked(mEcoRenderMode);
+        mUpdatingEcoUi = false;
+        mSwEcoRender.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (mUpdatingEcoUi) {
+                    return;
+                }
+                applyEcoRenderSetting(isChecked);
+            }
+        });
+
+        ecoRow.addView(ecoTitle);
+        ecoRow.addView(mSwEcoRender);
+        ecoBox.addView(ecoRow);
+
+        mTvEcoRenderStatus = new TextView(this);
+        mTvEcoRenderStatus.setTextColor(0xFF86EFAC);
+        mTvEcoRenderStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams ecoStLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ecoStLp.topMargin = dp(4);
+        mTvEcoRenderStatus.setLayoutParams(ecoStLp);
+        ecoBox.addView(mTvEcoRenderStatus);
+
+        TextView ecoDesc = new TextView(this);
+        ecoDesc.setText("Рекомендуется: в обычных приложениях (Telegram, браузер, чтение) оставляет штатный OTI и min=0, снижая нагрев и расход батареи. В играх, UfoHzTest и при DDIC-разгоне (185/200 Гц) автоматически включает полную фиксацию. Без ребута.");
+        ecoDesc.setTextColor(TEXT_MUTED);
+        ecoDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        LinearLayout.LayoutParams ecoDLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ecoDLp.topMargin = dp(4);
+        ecoDesc.setLayoutParams(ecoDLp);
+        ecoBox.addView(ecoDesc);
+
+        card.addView(ecoBox);
+
         // Experimental DDIC OC toggle: ONLY shown on non-whitelisted panel revisions!
         mExpOcBox = new LinearLayout(this);
         mExpOcBox.setOrientation(LinearLayout.VERTICAL);
@@ -1266,6 +1333,49 @@ public class SettingsActivity extends Activity {
                 mTvLtpo144Status.setText("Выкл (постоянные 144 Гц без сброса в простое)");
             }
         }
+        if (mSwEcoRender != null) {
+            mUpdatingEcoUi = true;
+            mSwEcoRender.setChecked(mEcoRenderMode);
+            mUpdatingEcoUi = false;
+        }
+        if (mTvEcoRenderStatus != null) {
+            if (mEcoRenderMode) {
+                mTvEcoRenderStatus.setTextColor(0xFF86EFAC);
+                mTvEcoRenderStatus.setText("✓ АКТИВЕН (штатный OTI + min=0 в обычных приложениях · фикс в играх/UFO)");
+            } else {
+                mTvEcoRenderStatus.setTextColor(0xFFFDE047);
+                mTvEcoRenderStatus.setText("Жёсткий лок (min=peak и пауза OTI везде · повышенный расход и нагрев)");
+            }
+        }
+    }
+
+    private void applyEcoRenderSetting(final boolean enabled) {
+        mEcoRenderMode = enabled;
+        renderQuickRateUi();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = writeGlobalInt(RefreshRateUnlockHook.KEY_ECO_RENDER_MODE, enabled ? 1 : 0);
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                enabled
+                                    ? "✓ Энергоэффективный рендер включён (меньше нагрев и расход, без ребута)"
+                                    : "Включён жёсткий лок min=peak (повышенный расход батареи)",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                            refreshDeviceInfo();
+                        } else {
+                            syncAllPolicyUiFromSettings();
+                            Toast.makeText(SettingsActivity.this, "Нужен Root (su), чтобы сохранить настройку", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }, "OP16EcoCfg").start();
     }
 
     private void applyQuickRateSetting(final int hz) {
@@ -1294,7 +1404,7 @@ public class SettingsActivity extends Activity {
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             RefreshRateTileService.requestTileRefresh(SettingsActivity.this);
                             refreshDeviceInfo();
-                            if (isOc) {
+                            if (mSoftOcHz > 0) {
                                 refreshSfVsyncStatus(true);
                             }
                         } else {
@@ -1311,6 +1421,8 @@ public class SettingsActivity extends Activity {
         if (mTvSfVsyncStatus == null || res == null) {
             return;
         }
+        boolean ocNow = SfVsyncPatcher.isOcConfigured(this);
+        boolean enabledPref = SfVsyncPatcher.isEnabled(this);
         switch (res.state) {
             case PATCHED:
                 mTvSfVsyncStatus.setTextColor(0xFF86EFAC);
@@ -1322,11 +1434,17 @@ public class SettingsActivity extends Activity {
                 break;
             case PARTIAL:
                 mTvSfVsyncStatus.setTextColor(0xFFFDE047);
-                mTvSfVsyncStatus.setText("Частично применён — включите тумблер для обновления патча");
+                mTvSfVsyncStatus.setText("Частично применён — переключите тумблер для обновления патча");
                 break;
             case STOCK:
-                mTvSfVsyncStatus.setTextColor(TEXT_MUTED);
-                mTvSfVsyncStatus.setText("Выключен (сток SurfaceFlinger VSyncPredictor)");
+                if (enabledPref && !ocNow) {
+                    mTvSfVsyncStatus.setTextColor(0xFF93C5FD);
+                    int baseHz = (mSoftOcHz == 200) ? 185 : 165;
+                    mTvSfVsyncStatus.setText("✓ Готов (на 60–" + baseHz + " Гц чистый сток SF · сам включится на " + mSoftOcHz + " Гц)");
+                } else {
+                    mTvSfVsyncStatus.setTextColor(TEXT_MUTED);
+                    mTvSfVsyncStatus.setText("Выключен (сток SurfaceFlinger VSyncPredictor)");
+                }
                 break;
             case UNSUPPORTED:
                 mTvSfVsyncStatus.setTextColor(0xFFFCA5A5);
@@ -1343,7 +1461,7 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private void refreshSfVsyncStatus(final boolean autoApplyIfNeeded) {
+    private void refreshSfVsyncStatus(final boolean autoSyncIfNeeded) {
         final int softOc = mSoftOcHz;
         if (softOc <= 0 || mSfFixBusy) {
             return;
@@ -1352,15 +1470,17 @@ public class SettingsActivity extends Activity {
             @Override
             public void run() {
                 SfVsyncPatcher.Result res = SfVsyncPatcher.queryStatus(SettingsActivity.this);
-                boolean needUpgrade = (res.state == SfVsyncPatcher.State.PARTIAL)
-                    || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled);
-                boolean wantAuto = autoApplyIfNeeded
-                    && SfVsyncPatcher.isEnabled(SettingsActivity.this)
-                    && (needUpgrade || mQuickRateHz == softOc || mAutoTargetHz == softOc || mPowerSaveHz == softOc);
-                if (wantAuto && (res.state == SfVsyncPatcher.State.STOCK
-                    || res.state == SfVsyncPatcher.State.PARTIAL
-                    || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled))) {
-                    res = SfVsyncPatcher.applyPatch(SettingsActivity.this, true);
+                boolean ocNow = SfVsyncPatcher.isOcConfigured(SettingsActivity.this);
+                boolean wantPatched = autoSyncIfNeeded && SfVsyncPatcher.isEnabled(SettingsActivity.this) && ocNow;
+                if (wantPatched) {
+                    if (res.state == SfVsyncPatcher.State.STOCK
+                        || res.state == SfVsyncPatcher.State.PARTIAL
+                        || (res.state == SfVsyncPatcher.State.PATCHED && !res.bootServiceInstalled)) {
+                        res = SfVsyncPatcher.applyPatch(SettingsActivity.this, true);
+                    }
+                } else if (autoSyncIfNeeded && (res.state == SfVsyncPatcher.State.PATCHED || res.state == SfVsyncPatcher.State.PARTIAL)) {
+                    // Auto-revert SurfaceFlinger back to 100% stock when not using 185/200 Hz DDIC OC!
+                    res = SfVsyncPatcher.revertPatch(SettingsActivity.this, false);
                 }
                 final SfVsyncPatcher.Result finalRes = res;
                 mUi.post(new Runnable() {
@@ -1386,17 +1506,27 @@ public class SettingsActivity extends Activity {
         if (mSwSfVsyncFix != null) {
             mSwSfVsyncFix.setEnabled(false);
         }
+        final boolean ocNow = SfVsyncPatcher.isOcConfigured(this);
         if (mTvSfVsyncStatus != null) {
             mTvSfVsyncStatus.setTextColor(0xFF93C5FD);
-            mTvSfVsyncStatus.setText(enable ? "Применяю RAM-патч SurfaceFlinger..." : "Возвращаю стоковый SurfaceFlinger...");
+            mTvSfVsyncStatus.setText(
+                enable
+                    ? (ocNow ? "Применяю RAM-патч SurfaceFlinger..." : "Включаю авто-фикс для режима " + mSoftOcHz + " Гц...")
+                    : "Возвращаю стоковый SurfaceFlinger..."
+            );
         }
         SfVsyncPatcher.setEnabled(this, enable);
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final SfVsyncPatcher.Result res = enable
-                    ? SfVsyncPatcher.applyPatch(SettingsActivity.this, true)
-                    : SfVsyncPatcher.revertPatch(SettingsActivity.this, true);
+                final SfVsyncPatcher.Result res;
+                if (enable) {
+                    res = ocNow
+                        ? SfVsyncPatcher.applyPatch(SettingsActivity.this, true)
+                        : SfVsyncPatcher.queryStatus(SettingsActivity.this);
+                } else {
+                    res = SfVsyncPatcher.revertPatch(SettingsActivity.this, true);
+                }
                 mUi.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1405,11 +1535,17 @@ public class SettingsActivity extends Activity {
                             mSwSfVsyncFix.setEnabled(true);
                         }
                         renderSfVsyncResult(res);
-                        if (enable && res.state == SfVsyncPatcher.State.PATCHED) {
+                        if (enable && ocNow && res.state == SfVsyncPatcher.State.PATCHED) {
                             Toast.makeText(
                                 SettingsActivity.this,
                                 "✓ Фикс плавности " + mSoftOcHz + " Гц применён в RAM (без перезагрузки)!",
                                 Toast.LENGTH_SHORT
+                            ).show();
+                        } else if (enable && !ocNow) {
+                            Toast.makeText(
+                                SettingsActivity.this,
+                                "✓ Включено: активируется автоматически при переходе на " + mSoftOcHz + " Гц (на 60–165 Гц чистый сток)",
+                                Toast.LENGTH_LONG
                             ).show();
                         } else if (!enable && res.state == SfVsyncPatcher.State.STOCK) {
                             Toast.makeText(
@@ -1417,7 +1553,7 @@ public class SettingsActivity extends Activity {
                                 "✓ SurfaceFlinger возвращён к стоку",
                                 Toast.LENGTH_SHORT
                             ).show();
-                        } else if (enable && res.state != SfVsyncPatcher.State.PATCHED) {
+                        } else if (enable && ocNow && res.state != SfVsyncPatcher.State.PATCHED) {
                             SfVsyncPatcher.setEnabled(SettingsActivity.this, false);
                             if (mSwSfVsyncFix != null) {
                                 mUpdatingSfFixUi = true;
@@ -1954,7 +2090,7 @@ public class SettingsActivity extends Activity {
             } else {
                 mQuickRateHz = choice;
             }
-            mThermalTriggerC = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 45);
+            mThermalTriggerC = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 0);
             mThermalCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, 120);
             mBatThresholdPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             mBatCapHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
@@ -1965,6 +2101,7 @@ public class SettingsActivity extends Activity {
             }
             mLtpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
             mExpOcEnabled = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_EXP_DDIC_OC, 0) != 0;
+            mEcoRenderMode = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_ECO_RENDER_MODE, 1) != 0;
         } catch (Throwable ignored) {
         }
         renderQuickRateUi();
@@ -2198,7 +2335,7 @@ public class SettingsActivity extends Activity {
                                 : (psHz == -1 ? "Энергосбережение: частота не снижается" : ("Энергосбережение: " + psHz + " Гц"));
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             refreshDeviceInfo();
-                            if (mSoftOcHz > 0 && psHz == mSoftOcHz) {
+                            if (mSoftOcHz > 0) {
                                 refreshSfVsyncStatus(true);
                             }
                         } else {
@@ -2435,7 +2572,7 @@ public class SettingsActivity extends Activity {
                                 : ("Автовыбор: до " + targetHz + " Гц" + (keep60 ? " (60 Гц в видео ✓)" : " (везде)"));
                             Toast.makeText(SettingsActivity.this, msg, Toast.LENGTH_SHORT).show();
                             refreshDeviceInfo();
-                            if (mSoftOcHz > 0 && targetHz == mSoftOcHz) {
+                            if (mSoftOcHz > 0) {
                                 refreshSfVsyncStatus(true);
                             }
                         } else {
@@ -2504,13 +2641,16 @@ public class SettingsActivity extends Activity {
             float peakR = Settings.System.getFloat(getContentResolver(), "peak_refresh_rate", -1f);
             int autoHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, 0);
             boolean autoKeep60 = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_KEEP_60, 1) != 0;
-            int thTrig = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 45);
+            int thTrig = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_TRIGGER_C, 0);
             int thCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_THERMAL_CAP_HZ, 120);
             int batPct = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_LEVEL_PCT, 0);
             int batCap = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_BATTERY_CAP_HZ, 60);
             int psHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0);
             int vidHz = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_VIDEO_APP_HZ, 0);
             boolean ltpo144Idle = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_LTPO_144_IDLE, 1) != 0;
+            boolean ecoRender = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_ECO_RENDER_MODE, 1) != 0;
+            int hookAliveCode = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_HOOK_ALIVE_CODE, 0);
+            int localCode = GitHubUpdater.getLocalVersionCode(this);
             curMode = mode;
             curChoice = choice;
             curAutoHz = autoHz;
@@ -2521,10 +2661,17 @@ public class SettingsActivity extends Activity {
                 Locale.US, "Settings: mode=%d, choice=%d, min=%.1f, peak=%.1f\n",
                 mode, choice, minR, peakR
             ));
-            boolean warnNoHook = ((mode >= 7) || (mode == 4 && !ltpo144Idle))
-                && minR >= 0.0f && minR < 100.0f && !curLowPower;
-            if (warnNoHook) {
-                sb.append("⚠️ Хук «System Framework» (system_server) не активен — отметьте «System Framework (system_server)» в LSPosed/Vector и сделайте ребут!\n");
+            if (hookAliveCode == 0) {
+                boolean warnOld = ((mode >= 7) || (mode == 4 && !ltpo144Idle))
+                    && minR >= 0.0f && minR < 100.0f && !curLowPower && !ecoRender;
+                if (warnOld) {
+                    sb.append("⚠️ Хук «System Framework» (system_server) не активен — отметьте «System Framework (system_server)» в LSPosed/Vector и сделайте ребут!\n");
+                } else {
+                    sb.append("ℹ️ После обновления модуля выполните мягкий ребут, чтобы активировать новый хук в system_server.\n");
+                }
+            } else if (hookAliveCode < localCode) {
+                sb.append("ℹ️ В RAM активна прошлая версия хука (code ").append(hookAliveCode)
+                    .append(" < ").append(localCode).append(") — сделайте мягкий ребут.\n");
             }
             sb.append("Автовыбор: ").append(
                 autoHz <= 0
@@ -2535,7 +2682,9 @@ public class SettingsActivity extends Activity {
             ).append(" · LTPO 144: ").append(
                 ltpo144Idle ? "авто 1 Гц" : "выкл"
             ).append('\n');
-            sb.append("Термо: ").append(
+            sb.append("Рендер: ").append(
+                ecoRender ? "эко (OTI + адапт. min)" : "жёсткий лок (min=peak)"
+            ).append(" · Термо: ").append(
                 thTrig <= 0 ? "штатно" : ("≥" + thTrig + "°C→" + thCap + " Гц")
             ).append(" · Заряд: ").append(
                 batPct <= 0 ? "выкл" : ("≤" + batPct + "%→" + batCap + " Гц")
@@ -2609,7 +2758,8 @@ public class SettingsActivity extends Activity {
             } else if (ltpoSt.state == Ltpo165Patcher.State.INSTALLED_NEED_REBOOT) {
                 sb.append("\nLTPO 165 Гц: установлен (нужен ребут)");
             } else if (ltpoSt.state == Ltpo165Patcher.State.STOCK_CAPPED) {
-                sb.append("\nLTPO 165 Гц: сток ограничен (").append(ltpoSt.currentValue).append(")");
+                sb.append("\nLTPO 165 Гц: сток ограничен (").append(ltpoSt.currentValue)
+                    .append(") · 💡 включите тумблер выше для экономии заряда!");
             }
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");

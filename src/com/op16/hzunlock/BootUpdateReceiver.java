@@ -19,11 +19,9 @@ public class BootUpdateReceiver extends BroadcastReceiver {
                 GitHubUpdater.schedulePeriodicCheck(context);
                 GitHubUpdater.scheduleBootOneShotCheck(context);
             }
-            int softOc = RefreshRateTileService.getSoftOcHz(context);
             boolean bootedInOc = Intent.ACTION_BOOT_COMPLETED.equals(action)
-                && softOc > 0
-                && RefreshRateTileService.readCurrentQuickRate(context) == softOc;
-            SfVsyncPatcher.ensureAppliedAndFlushAsync(context, bootedInOc, bootedInOc ? 2000L : 0L);
+                && SfVsyncPatcher.isOcConfigured(context);
+            SfVsyncPatcher.syncWithCurrentModeAsync(context, bootedInOc, bootedInOc ? 2000L : 0L);
         }
     }
 }

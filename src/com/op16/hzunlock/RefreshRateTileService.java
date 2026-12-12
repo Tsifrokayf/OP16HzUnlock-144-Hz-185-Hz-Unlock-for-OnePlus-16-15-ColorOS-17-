@@ -394,8 +394,7 @@ public class RefreshRateTileService extends TileService {
     public static boolean applyRateSync(Context ctx, int hz) {
         int mode = rateHzToColorOsMode(ctx, hz);
         int softOc = getSoftOcHz(ctx);
-        boolean touchesDdicBase = (softOc == 185 && (hz == 185 || hz == 165))
-            || (softOc == 200 && (hz == 200 || hz == 185));
+        boolean isOcRate = (softOc > 0 && hz == softOc);
         boolean needOp15PreRevert = (softOc == 185)
             && (hz != 185)
             && (hz != 165)
@@ -413,8 +412,8 @@ public class RefreshRateTileService extends TileService {
                 Settings.Secure.putInt(cr, "choice_mode_rate", hz);
             }
             Settings.Secure.putInt(cr, "oplus_customize_screen_refresh_rate", mode);
-            if (touchesDdicBase) {
-                SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 550L);
+            if (softOc > 0) {
+                SfVsyncPatcher.syncWithCurrentModeAsync(ctx, isOcRate, isOcRate ? 550L : 400L);
             }
             return true;
         } catch (Throwable ignored) {
@@ -432,8 +431,8 @@ public class RefreshRateTileService extends TileService {
             : (grantCmd + preRevertCmd
                 + "settings put --user 0 secure oplus_customize_screen_refresh_rate " + mode);
         boolean ok = GitHubUpdater.runSu(cmd).startsWith("OK:");
-        if (ok && touchesDdicBase) {
-            SfVsyncPatcher.ensureAppliedAndFlushAsync(ctx, true, 550L);
+        if (ok && softOc > 0) {
+            SfVsyncPatcher.syncWithCurrentModeAsync(ctx, isOcRate, isOcRate ? 550L : 400L);
         }
         return ok;
     }
@@ -515,7 +514,7 @@ public class RefreshRateTileService extends TileService {
         long now = SystemClock.uptimeMillis();
         if (now - sLastShadePatchCheckMs > 60_000L) {
             sLastShadePatchCheckMs = now;
-            SfVsyncPatcher.ensureAppliedAsync(this);
+            SfVsyncPatcher.syncWithCurrentModeAsync(this, false, 0L);
         }
     }
 

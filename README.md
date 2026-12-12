@@ -54,7 +54,7 @@ Lightweight, open-source, fully systemless **LSPosed / Vector** module (~48 KB) 
 
 ## Installation
 
-1. Download and install **`OP16HzUnlock-2.22.apk`** from [Releases](../../releases).
+1. Download and install **`OP16HzUnlock-2.23.apk`** from [Releases](../../releases).
 2. Open **LSPosed / Vector Manager → Modules → OP15/16 Hz Unlock** and enable the module.
 3. Enable the recommended targets in Scope:
    - **System Framework** (`system_server` on Vector v2.2+ / LSPosed v2.2.2+, and/or **System Framework / Android System** `system`)
@@ -105,6 +105,7 @@ Requires **JDK 11+** and **Android SDK** (`aapt2`, `d8`, `zipalign`, `apksigner`
 
 ## Changelog
 
+- **v2.23** — Major battery, thermal & frame-stability update: Eco Render mode ON by default (keeps stock ColorOS OTI + adaptive `min_refresh_rate=0` in everyday apps while auto-locking in games, `UfoHzTest`, and active 185/200 DDIC OC); strictly on-demand `SurfaceFlinger` `VSyncPredictor` RAM patch (auto-reverts to 100% stock SF on `Auto/60–165 Hz`, eliminating `< 60 Hz` micro-stutter at `~35 °C`); Thermal Control defaults to stock ColorOS cooling (custom `42–49 °C` optional) + clean DDIC OC revert on stock thermal throttle; added `ONextBox` to Conflict Detector and live `system_server` hook heartbeat.
 - **v2.22** — Promoted **OnePlus 15 `CPH2745` (`AD296_P_3_A0020` BOE, `panel_id = 67 04 00`)** to official out-of-the-box **185 Hz (185.5 Hz) DDIC OC** after live verification (`185.4 Hz / 5.39 ms / ±0.05 ms`); added automatic post-boot `SurfaceFlinger` VSync flush in `BootUpdateReceiver` when booting directly into 185/200 Hz; fixed `com.android.settings` SELinux fallback for experimental panels and improved BOE/Tianma vendor label detection.
 - **v2.21** — Universal OnePlus compatibility across sibling BOE X3/X4/Tianma models (15R, 15T, Ace 6/6T/6 Pro, Turbo 6/6V/7, Ace 5 Ultra, Nord 5, Pad 2 Pro/3, and 120 Hz models): mathematical DT `ff 5a a5` DDIC protocol verification from `qcom,mdss-dsi-timing-switch-command`, universal resolution-group-aware `SurfaceFlinger` VSync flush (no hardcoded mode IDs), and generalized `TouchIdle/OTI` guard for all 144/165 Hz ColorOS/OxygenOS panels.
 - **v2.20** — Conflict detector with 1-tap disable for competing Xposed / KernelSU / Magisk refresh-rate modules; support for OnePlus 15 `CPH2745` (`panel_id = 67 04 00` / `AD296_P_3_A0020`) + `mode=8` clamp fix; detailed panel hardware diagnostics (DT name, vendor, DDIC IC, revision, PCB, SN, touch controller, DSI clock, read-only Page 0x22 registers); safe OFF-by-default experimental DDIC OC toggle for non-whitelisted panel revisions.

@@ -29,6 +29,42 @@ public final class SfVsyncPatcher {
     private static final String SERVICE_D_SCRIPT = "/data/adb/service.d/op16_sf_vsync.sh";
 
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+    private static volatile Boolean sLastKnownRamPatched = null;
+
+    public static boolean isOcConfigured(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        int softOc = RefreshRateTileService.getSoftOcHz(ctx);
+        if (softOc <= 0) {
+            return false;
+        }
+        if (RefreshRateTileService.readCurrentQuickRate(ctx) == softOc) {
+            return true;
+        }
+        try {
+            int autoHz = android.provider.Settings.Global.getInt(
+                ctx.getContentResolver(), RefreshRateUnlockHook.KEY_AUTO_TARGET_HZ, 0
+            );
+            int mode = android.provider.Settings.Secure.getInt(
+                ctx.getContentResolver(), "oplus_customize_screen_refresh_rate", 0
+            );
+            if (mode == 0 && autoHz == softOc) {
+                return true;
+            }
+            int psHz = android.provider.Settings.Global.getInt(
+                ctx.getContentResolver(), RefreshRateUnlockHook.KEY_POWERSAVE_HZ, 0
+            );
+            boolean lowPower = android.provider.Settings.Global.getInt(
+                ctx.getContentResolver(), "low_power", 0
+            ) == 1;
+            if (lowPower && psHz == softOc) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
 
     public enum State {
         PATCHED,
@@ -128,7 +164,7 @@ public final class SfVsyncPatcher {
 
     private static boolean checkBootServiceInstalled() {
         String out = GitHubUpdater.runSu(
-            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.22' "
+            "[ -x " + SERVICE_D_SCRIPT + " ] && [ -x " + PERSIST_BIN + " ] && grep -q 'v2.23' "
                 + SERVICE_D_SCRIPT + " 2>/dev/null && echo YES || echo NO"
         );
         return out.startsWith("OK:") && out.contains("YES");
@@ -174,6 +210,11 @@ public final class SfVsyncPatcher {
             return new Result(State.MISSING_BIN, false, out);
         }
         State st = parseState(out);
+        if (st == State.PATCHED || st == State.PARTIAL) {
+            sLastKnownRamPatched = Boolean.TRUE;
+        } else if (st == State.STOCK) {
+            sLastKnownRamPatched = Boolean.FALSE;
+        }
         boolean svc = (st != State.NO_ROOT) && checkBootServiceInstalled();
         return new Result(st, svc, out);
     }
@@ -181,26 +222,47 @@ public final class SfVsyncPatcher {
     private static boolean installBootServiceFiles(Context ctx, String binPath) {
         String script =
             "#!/system/bin/sh\n"
-                + "# OP16HzUnlock v2.22 — auto-apply SurfaceFlinger VSyncPredictor RAM patch (OP16 AA688 + OP15 AA601/AD296 + exp)\n"
+                + "# OP16HzUnlock v2.23 — on-demand SurfaceFlinger VSyncPredictor RAM patch (ONLY when 185/200 Hz DDIC OC is configured)\n"
                 + "BIN=\"" + PERSIST_BIN + "\"\n"
                 + "[ -x \"$BIN\" ] || exit 0\n"
                 + "PID=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null)\n"
-                + "EXP=$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\n"
-                + "case \"$PID\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) ;; *) [ \"$EXP\" = '1' ] || exit 0 ;; esac\n"
                 + "(\n"
                 + "  i=0\n"
-                + "  while [ \"$i\" -lt 30 ]; do\n"
+                + "  while [ \"$i\" -lt 35 ]; do\n"
                 + "    if pidof surfaceflinger >/dev/null 2>&1; then\n"
-                + "      out=$(\"$BIN\" --apply 2>&1)\n"
-                + "      case \"$out\" in\n"
-                + "        *APPLIED*)\n"
-                + "          " + DYNAMIC_SF_FLUSH_SH + "\n"
-                + "          exit 0\n"
-                + "          ;;\n"
-                + "        *ALREADY_PATCHED*)\n"
-                + "          exit 0\n"
-                + "          ;;\n"
-                + "      esac\n"
+                + "      MODE=$(settings get --user 0 secure oplus_customize_screen_refresh_rate 2>/dev/null)\n"
+                + "      if [ -n \"$MODE\" ] && [ \"$MODE\" != 'null' ]; then\n"
+                + "        EXP=$(settings get global op16hz_exp_ddic_oc 2>/dev/null)\n"
+                + "        CHOICE=$(settings get --user 0 secure choice_mode_rate 2>/dev/null)\n"
+                + "        AUTO_HZ=$(settings get global op16hz_auto_target_hz 2>/dev/null)\n"
+                + "        NEED_OC=0\n"
+                + "        case \"$PID\" in\n"
+                + "          5c\\ 04\\ 00*|5C\\ 04\\ 00*)\n"
+                + "            if [ \"$MODE\" = '8' ] && [ \"$CHOICE\" = '200' ]; then NEED_OC=1; fi\n"
+                + "            if [ \"$MODE\" = '0' ] && [ \"$AUTO_HZ\" = '200' ]; then NEED_OC=1; fi\n"
+                + "            ;;\n"
+                + "          98\\ 04\\ 01*|67\\ 04\\ 00*)\n"
+                + "            if [ \"$MODE\" = '7' ] && [ \"$CHOICE\" = '185' ]; then NEED_OC=1; fi\n"
+                + "            if [ \"$MODE\" = '0' ] && [ \"$AUTO_HZ\" = '185' ]; then NEED_OC=1; fi\n"
+                + "            ;;\n"
+                + "          *)\n"
+                + "            if [ \"$EXP\" = '1' ]; then\n"
+                + "              if [ \"$CHOICE\" = '185' ] || [ \"$CHOICE\" = '200' ] || [ \"$AUTO_HZ\" = '185' ] || [ \"$AUTO_HZ\" = '200' ]; then NEED_OC=1; fi\n"
+                + "            fi\n"
+                + "            ;;\n"
+                + "        esac\n"
+                + "        [ \"$NEED_OC\" = '1' ] || exit 0\n"
+                + "        out=$(\"$BIN\" --apply 2>&1)\n"
+                + "        case \"$out\" in\n"
+                + "          *APPLIED*)\n"
+                + "            " + DYNAMIC_SF_FLUSH_SH + "\n"
+                + "            exit 0\n"
+                + "            ;;\n"
+                + "          *ALREADY_PATCHED*)\n"
+                + "            exit 0\n"
+                + "            ;;\n"
+                + "        esac\n"
+                + "      fi\n"
                 + "    fi\n"
                 + "    sleep 1\n"
                 + "    i=$((i + 1))\n"
@@ -253,6 +315,7 @@ public final class SfVsyncPatcher {
         State st = parseState(out);
         boolean svc = false;
         if (st == State.PATCHED) {
+            sLastKnownRamPatched = Boolean.TRUE;
             if (installBootService) {
                 svc = installBootServiceFiles(ctx, bin);
             } else {
@@ -266,11 +329,12 @@ public final class SfVsyncPatcher {
         String bin = resolveBinaryPath(ctx);
         StringBuilder cmd = new StringBuilder();
         if (bin != null) {
-            cmd.append(shQuote(bin)).append(" --revert 2>&1; rc=$?; ");
+            cmd.append("out=$(").append(shQuote(bin)).append(" --revert 2>&1); rc=$?; echo \"$out\"; ");
         } else {
-            cmd.append("if [ -x ").append(PERSIST_BIN).append(" ]; then ").append(PERSIST_BIN)
-                .append(" --revert 2>&1; rc=$?; else echo 'OK: ALREADY_STOCK'; rc=0; fi; ");
+            cmd.append("if [ -x ").append(PERSIST_BIN).append(" ]; then out=$(").append(PERSIST_BIN)
+                .append(" --revert 2>&1); rc=$?; echo \"$out\"; else out='OK: ALREADY_STOCK'; echo \"$out\"; rc=0; fi; ");
         }
+        cmd.append("case \"$out\" in *REVERTED*) ").append(DYNAMIC_SF_FLUSH_SH).append(" ;; esac; ");
         if (removeBootService) {
             cmd.append("rm -f ").append(SERVICE_D_SCRIPT).append("; rm -rf ").append(PERSIST_DIR).append("; ");
         }
@@ -278,26 +342,35 @@ public final class SfVsyncPatcher {
 
         String out = GitHubUpdater.runSu(cmd.toString());
         State st = parseState(out);
+        if (st == State.STOCK) {
+            sLastKnownRamPatched = Boolean.FALSE;
+        }
         boolean svc = (st != State.NO_ROOT) && checkBootServiceInstalled();
         return new Result(st, svc, out);
     }
 
     public static void ensureAppliedAsync(final Context ctx) {
-        ensureAppliedAndFlushAsync(ctx, false, 0L);
+        syncWithCurrentModeAsync(ctx, false, 0L);
     }
 
     /**
-     * Ensures the SurfaceFlinger VSyncPredictor RAM patch is active and, when {@code flushAfterDdicSwitch}
-     * is true, runs a single resolution-safe 80 ms mode reset + immediate release (-1) after {@code delayMs}
-     * (once DdicOverclockController has written P22 0xD9/0xD8) so SurfaceFlinger immediately re-calibrates
-     * to the new hardware TE (5.39 ms <-> 6.04 ms on OP15 or 5.01 ms <-> 5.41 ms on OP16) even on static UI.
+     * Strictly on-demand SurfaceFlinger RAM patch lifecycle:
+     * - When DDIC OC (185 Hz OP15 / 200 Hz OP16) is actually configured AND user enabled the fix:
+     *   ensures VSyncPredictor is patched and optionally flushes SF mode group.
+     * - When on ANY stock rate (Auto / 60 / 90 / 120 / 144 / 165 Hz OP15 / 185 Hz OP16):
+     *   auto-reverts SurfaceFlinger RAM back to 100% stock (N=20, full validate()) without deleting
+     *   the user's preference or service.d script, preventing any VSync drift/stutter on stock 165 Hz!
      */
-    public static void ensureAppliedAndFlushAsync(
+    public static void syncWithCurrentModeAsync(
         final Context ctx,
         final boolean flushAfterDdicSwitch,
         final long delayMs
     ) {
-        if (ctx == null || !RefreshRateTileService.isDdicOcCapable(ctx) || !isEnabled(ctx)) {
+        if (ctx == null || !RefreshRateTileService.isDdicOcCapable(ctx)) {
+            return;
+        }
+        final boolean wantPatch = isEnabled(ctx) && isOcConfigured(ctx);
+        if (!wantPatch && Boolean.FALSE.equals(sLastKnownRamPatched)) {
             return;
         }
         final Context appCtx = ctx.getApplicationContext();
@@ -309,23 +382,37 @@ public final class SfVsyncPatcher {
                         Thread.sleep(delayMs);
                     }
                     Result st = queryStatus(appCtx);
-                    if (st.state == State.STOCK || st.state == State.PARTIAL || (st.state == State.PATCHED && !st.bootServiceInstalled)) {
-                        applyPatch(appCtx, true);
-                    } else if (st.state == State.PATCHED && flushAfterDdicSwitch) {
-                        String flushCmd =
-                            "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
-                                + "exp_p=$(settings get global op16hz_exp_ddic_oc 2>/dev/null); "
-                                + "ALLOW=0; "
-                                + "case \"$pid_p\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) ALLOW=1;; esac; "
-                                + "[ \"$exp_p\" = '1' ] && ALLOW=1; "
-                                + "if [ \"$ALLOW\" = '1' ]; then "
-                                + DYNAMIC_SF_FLUSH_SH
-                                + "; fi";
-                        GitHubUpdater.runSu(flushCmd);
+                    if (wantPatch) {
+                        if (st.state == State.STOCK || st.state == State.PARTIAL || (st.state == State.PATCHED && !st.bootServiceInstalled)) {
+                            applyPatch(appCtx, true);
+                        } else if (st.state == State.PATCHED && flushAfterDdicSwitch) {
+                            String flushCmd =
+                                "pid_p=$(cat /sys/kernel/oplus_display/panel_id 2>/dev/null); "
+                                    + "exp_p=$(settings get global op16hz_exp_ddic_oc 2>/dev/null); "
+                                    + "ALLOW=0; "
+                                    + "case \"$pid_p\" in 5c\\ 04\\ 00*|5C\\ 04\\ 00*|98\\ 04\\ 01*|67\\ 04\\ 00*) ALLOW=1;; esac; "
+                                    + "[ \"$exp_p\" = '1' ] && ALLOW=1; "
+                                    + "if [ \"$ALLOW\" = '1' ]; then "
+                                    + DYNAMIC_SF_FLUSH_SH
+                                    + "; fi";
+                            GitHubUpdater.runSu(flushCmd);
+                        }
+                    } else {
+                        if (st.state == State.PATCHED || st.state == State.PARTIAL) {
+                            revertPatch(appCtx, false);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
             }
         });
+    }
+
+    public static void ensureAppliedAndFlushAsync(
+        final Context ctx,
+        final boolean flushAfterDdicSwitch,
+        final long delayMs
+    ) {
+        syncWithCurrentModeAsync(ctx, flushAfterDdicSwitch, delayMs);
     }
 }

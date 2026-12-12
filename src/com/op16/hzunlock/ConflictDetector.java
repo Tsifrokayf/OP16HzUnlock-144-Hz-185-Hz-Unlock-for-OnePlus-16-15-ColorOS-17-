@@ -50,7 +50,13 @@ public final class ConflictDetector {
         "luckytool",
         "oxygencustomizer",
         "oplustweak",
-        "coloroshelper"
+        "coloroshelper",
+        "onextbox",
+        "oneplusbox",
+        "oxbox",
+        "colorostool",
+        "oplushelper",
+        "hyperceiler"
     };
 
     private static final String[] DIRECT_PKG_HINTS = new String[]{

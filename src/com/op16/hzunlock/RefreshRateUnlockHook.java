@@ -59,6 +59,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     public static final String KEY_VIDEO_APP_HZ = "op16hz_video_app_hz_v2";
     public static final String KEY_LTPO_144_IDLE = "op16hz_ltpo_144_idle";
     public static final String KEY_EXP_DDIC_OC = "op16hz_exp_ddic_oc";
+    public static final String KEY_ECO_RENDER_MODE = "op16hz_eco_render";
+    public static final String KEY_HOOK_ALIVE_CODE = "op16hz_hook_code";
+    public static final int HOOK_VERSION_CODE = 32;
 
     // Hardware paths for systemless DDIC OC:
     // - OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd: panel_id 5c 04 00 -> P22 0xD8 (185 -> 199.7 Hz)
@@ -206,6 +209,11 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile Boolean sIsOp15FamilyPanel = null;
     private static volatile Boolean sHasFf5aA5Protocol = null;
     private static volatile boolean sExpDdicOcEnabled = false;
+    // Eco Render Mode (default ON): keeps stock ColorOS OTI + adaptive min_refresh_rate=0.0 on
+    // non-OC modes (90/120/144/165 Hz) in everyday apps (drastically lowering GPU load, heat & drain),
+    // while still pausing OTI automatically in games, UfoHzTest/benchmarks, and active 185/200 DDIC OC.
+    private static volatile boolean sEcoRenderMode = true;
+    private static volatile Boolean sLastOtiPaused = null;
     private static volatile DdicOverclockController sDdicController = null;
     private static volatile Object sExternalRrMgr = null;
     private static volatile Object sPolicyImpl = null;
@@ -227,8 +235,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile String sFrontPkg = "";
     private static volatile float sLastSyncedCapHz = 0.0f;
     private static volatile String sLastSettingLogKey = "";
-    // Configurable Thermal Control (0 = stock ColorOS thermal policy; default 45 C -> 120 Hz)
-    private static volatile int sThermalTriggerC = 45;
+    // Configurable Thermal Control (0 = stock ColorOS thermal policy by default; optional 42..49 C override)
+    private static volatile int sThermalTriggerC = 0;
     private static volatile int sThermalCapHz = 120;
     // Configurable Low-Battery Auto-Cap (0 = disabled; auto-clears while charging, +2% hysteresis)
     private static volatile int sBatteryThresholdPct = 0;
@@ -272,9 +280,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             sAutoTargetHz = autoHz;
             sAutoKeep60 = Settings.Global.getInt(cr, KEY_AUTO_KEEP_60, 1) != 0;
 
-            int trigC = Settings.Global.getInt(cr, KEY_THERMAL_TRIGGER_C, 45);
+            int trigC = Settings.Global.getInt(cr, KEY_THERMAL_TRIGGER_C, 0);
             if (trigC != 0 && (trigC < 38 || trigC > 52)) {
-                trigC = 45;
+                trigC = 0;
             }
             sThermalTriggerC = trigC;
 
@@ -319,6 +327,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 sIdle144LtpoActive = false;
             }
             sExpDdicOcEnabled = Settings.Global.getInt(cr, KEY_EXP_DDIC_OC, 0) != 0;
+            sEcoRenderMode = Settings.Global.getInt(cr, KEY_ECO_RENDER_MODE, 1) != 0;
 
             boolean lowPower = Settings.Global.getInt(cr, "low_power", 0) == 1;
             boolean superPs = Settings.System.getInt(cr, "super_powersave_mode_state", 0) == 1;
@@ -616,9 +625,15 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             try {
                 if (drmHz > 0.0f) {
                     Settings.System.putFloat(cr, "peak_refresh_rate", drmHz);
-                    // Keep stock 0.0f min_refresh_rate for 120 Hz (full LTPO 1-120 Hz + video drop),
-                    // and lock min_refresh_rate=drmHz for unlocked 144/165/185/200 Hz modes.
-                    Settings.System.putFloat(cr, "min_refresh_rate", isUnlockedHighMode(modeIdx) ? drmHz : 0.0f);
+                    // In Eco Render mode (default), keep min_refresh_rate=0.0f on non-OC modes so Android
+                    // ContentDetection & adaptive render-rate scaling save battery; lock only on active DDIC OC or Strict mode.
+                    boolean eco = true;
+                    try {
+                        eco = Settings.Global.getInt(cr, KEY_ECO_RENDER_MODE, 1) != 0;
+                    } catch (Throwable ignored) {
+                    }
+                    boolean lockMin = isUnlockedHighMode(modeIdx) && (!eco || isSoftDdicOcRate(null, hz));
+                    Settings.System.putFloat(cr, "min_refresh_rate", lockMin ? drmHz : 0.0f);
                 }
             } catch (Throwable ignored) {
             }
@@ -1583,6 +1598,10 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     appCtx = ctx;
                 }
                 sAppContext = appCtx;
+                try {
+                    Settings.Global.putInt(appCtx.getContentResolver(), KEY_HOOK_ALIVE_CODE, HOOK_VERSION_CODE);
+                } catch (Throwable ignored) {
+                }
                 getSupportedHighRates(appCtx);
                 sWantDdicOc = isDdicOcRequested(appCtx.getContentResolver());
                 ctrl = new DdicOverclockController(appCtx);
@@ -1619,11 +1638,10 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (sWantDdicOc) {
             return true;
         }
-        // On OnePlus 15 (AA601 / AD296 / A0020 family), OPlusExternalRefreshRateManager (TouchIdle/OTI)
-        // aggressively drops even actively animating surfaces (e.g. UfoHzTest) to 55.2/60.2/72.2 Hz ~1s after
-        // finger release across fixed 90/120/144/165 Hz modes (unlike OP16 AA688).
-        // Pausing OTI on explicit fixed modes >=90 Hz matches OP16 behavior while preserving hardware
-        // LTPO ADFR (min_fps=1 on static screen) as well as stock Auto (mode=0) and 60 Hz (mode=2).
+        // On OnePlus 15 / 144-165 Hz ColorOS panels:
+        // - In Eco Render mode (default), keep ColorOS OTI ENABLED in ordinary apps (Telegram, browsers,
+        //   reading, launcher) so GPU/SurfaceFlinger scale down renderRate during pauses (much cooler & better battery).
+        // - Pause OTI ONLY for games, UfoHzTest, and benchmarks (isKeepAwake144App), OR if user explicitly disabled Eco mode.
         if (!isOp15FamilyPanel()) {
             return false;
         }
@@ -1635,7 +1653,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             return false;
         }
         int mode = sSettingMode;
-        return mode == 1 || mode == 3 || mode == 4 || mode == 7 || mode >= 8;
+        boolean highFixed = (mode == 1 || mode == 3 || mode == 4 || mode == 7 || mode >= 8);
+        if (!highFixed) {
+            return false;
+        }
+        if (!sEcoRenderMode) {
+            return true;
+        }
+        return isKeepAwake144App(sAppContext, sFrontPkg);
     }
 
     private static void syncTouchIdlePause(boolean pause) {
@@ -1643,8 +1668,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (mgr == null) {
             return;
         }
+        Boolean prev = sLastOtiPaused;
+        if (prev != null && prev.booleanValue() == pause) {
+            return;
+        }
         try {
             XposedHelpers.callMethod(mgr, "notifyDisableOtiMode", Boolean.valueOf(pause));
+            sLastOtiPaused = Boolean.valueOf(pause);
         } catch (Throwable t) {
             XposedBridge.log(TAG + "syncTouchIdlePause(" + pause + ") error: " + t);
         }
@@ -1991,6 +2021,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_VIDEO_APP_HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_LTPO_144_IDLE), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_EXP_DDIC_OC), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_ECO_RENDER_MODE), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_TRIGGER_C), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_CAP_HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_BATTERY_LEVEL_PCT), false, policyCfgObserver);
@@ -2259,11 +2290,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         return;
                     }
 
-                    // 4. In native 120/90 Hz Smart Video mode, unpause OTI immediately inside video apps so
-                    //    60fps YouTube locks cleanly at 60 Hz (while UfoHzTest/games still keep OTI paused!).
-                    if (prevIsVideo != nowIsVideo) {
-                        syncTouchIdlePause(shouldPauseTouchIdle());
-                    }
+                    // 4. Always re-evaluate OTI pause on app switch: pauses only for games/UfoHzTest/DDIC OC,
+                    //    re-enables immediately in everyday apps and video players for cool battery-friendly idle.
+                    syncTouchIdlePause(shouldPauseTouchIdle());
                 }
             });
         }
@@ -2279,8 +2308,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         @Override
                         public void run() {
                             mPendingSettingsSync = null;
-                            boolean force = "settings_observer".equals(reason)
-                                || "updatePeakRefreshRate".equals(reason);
+                            boolean force = "settings_observer".equals(reason);
                             handleSettingsSync(reason, force);
                         }
                     };
@@ -2539,7 +2567,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.22)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.23)...");
 
         Class<?> coreClsForPrio = null;
         Class<?> voteClsForPrio = null;
@@ -3071,7 +3099,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 float finalHz = (capHz > 0.0f && capHz < baseHz) ? capHz : baseHz;
                                 boolean lockMin = isUnlockedHighMode(hzToRateIndex(Math.round(finalHz)))
                                     && capHz <= 0.0f
-                                    && (!sPowerSaveActive || sPowerSaveHz == -1);
+                                    && (!sPowerSaveActive || sPowerSaveHz == -1)
+                                    && (!sEcoRenderMode || sWantDdicOc);
                                 try {
                                     XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", finalHz);
                                 } catch (Throwable ignored) {
@@ -3104,6 +3133,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             }
                             int pickMode = XposedHelpers.getIntField(param.thisObject, "mCurrentPickMode");
                             if (!isUnlockedHighMode(pickMode) || getActiveCapHz() > 0.0f || (sPowerSaveActive && sPowerSaveHz != -1)) {
+                                return;
+                            }
+                            if (sEcoRenderMode && !sWantDdicOc) {
                                 return;
                             }
                             float targetHz = rateIndexToHz(pickMode);
@@ -3386,10 +3418,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
                             if (isHighTempPrio) {
                                 sRefreshRateCore = param.thisObject;
+                                float prevHtCap = sHighTempCapHz;
                                 if (vote == null) {
                                     sHighTempCapHz = 0.0f;
                                     if (sThermalTriggerC <= 0 || sBatteryTempC < getThermalReleaseC()) {
                                         sThermalThrottleLatched = false;
+                                    }
+                                    if (prevHtCap > 0.0f) {
+                                        notifyDdicSettingsChanged("high_temp_clear");
                                     }
                                     return;
                                 }
@@ -3399,6 +3435,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                     sHighTempCapHz = origRate;
                                     if (sLastRawHighTempStatus <= 0) {
                                         sLastRawHighTempStatus = 1;
+                                    }
+                                    if (Math.abs(origRate - prevHtCap) > 0.5f) {
+                                        notifyDdicSettingsChanged("high_temp_stock");
                                     }
                                     return;
                                 }
@@ -3410,6 +3449,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 if (tempC >= emergencyC) {
                                     sThermalThrottleLatched = true;
                                     sHighTempCapHz = origRate;
+                                    if (Math.abs(origRate - prevHtCap) > 0.5f) {
+                                        notifyDdicSettingsChanged("high_temp_emerg");
+                                    }
                                     return;
                                 }
                                 // Update user-configured trigger / release hysteresis latch
@@ -3424,6 +3466,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 if (tempC > 0.0f && !sThermalThrottleLatched) {
                                     param.args[voteIdx] = null;
                                     sHighTempCapHz = 0.0f;
+                                    if (prevHtCap > 0.0f) {
+                                        notifyDdicSettingsChanged("high_temp_suppressed");
+                                    }
                                     String key = "sup_" + Math.round(origRate) + "_" + Math.round(tempC) + "_" + sThermalTriggerC;
                                     if (!key.equals(sLastThermalLogKey)) {
                                         sLastThermalLogKey = key;
@@ -3445,6 +3490,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                     }
                                 }
                                 sHighTempCapHz = targetCapHz;
+                                if (Math.abs(targetCapHz - prevHtCap) > 0.5f) {
+                                    notifyDdicSettingsChanged("high_temp_cap");
+                                }
                                 return;
                             }
 
@@ -3539,7 +3587,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.22)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.23)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
