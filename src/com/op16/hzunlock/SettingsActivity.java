@@ -108,6 +108,7 @@ public class SettingsActivity extends Activity {
     private boolean mUpdatingExpOcUi = false;
     private boolean mExpOcEnabled = false;
     private volatile PanelInfoHelper.Info mLastPanelInfo = null;
+    private volatile boolean mAdfr165Native1Hz = false;
     private int mQuickRateHz = 0;
     private int mQsTapMode = RefreshRateTileService.TAP_MODE_CYCLE;
     private Set<Integer> mQsCycleSet = new HashSet<>();
@@ -658,10 +659,11 @@ public class SettingsActivity extends Activity {
         }
         mConflictCard.setVisibility(View.VISIBLE);
         for (final ConflictDetector.Item item : items) {
-            boolean isSuite = (item.kind == ConflictDetector.Kind.XPOSED_SUITE);
+            boolean isSuiteAdvisory = (item.kind == ConflictDetector.Kind.XPOSED_SUITE);
+            boolean isSuiteActive = (item.kind == ConflictDetector.Kind.XPOSED_SUITE_ACTIVE);
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
-            box.setBackground(roundedBox(0xFF1A0F14, isSuite ? 0xFFF59E0B : 0xFFEF4444, 10));
+            box.setBackground(roundedBox(0xFF1A0F14, isSuiteAdvisory ? 0xFFF59E0B : 0xFFEF4444, 10));
             box.setPadding(dp(12), dp(10), dp(12), dp(10));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -671,10 +673,12 @@ public class SettingsActivity extends Activity {
 
             String prefix = (item.kind == ConflictDetector.Kind.ROOT_MODULE)
                 ? "🧩 Root-модуль: "
-                : (isSuite ? "🧰 Комбайн твиков: " : "⚡ Xposed-модуль: ");
+                : (isSuiteActive
+                    ? "⚠️ Активный конфликт: "
+                    : (isSuiteAdvisory ? "🧰 Комбайн твиков: " : "⚡ Xposed-модуль: "));
             TextView tvTitle = new TextView(this);
             tvTitle.setText(prefix + item.title);
-            tvTitle.setTextColor(isSuite ? 0xFFFDE047 : 0xFFFCA5A5);
+            tvTitle.setTextColor(isSuiteAdvisory ? 0xFFFDE047 : 0xFFFCA5A5);
             tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
             box.addView(tvTitle);
@@ -690,7 +694,7 @@ public class SettingsActivity extends Activity {
             tvReason.setLayoutParams(rlp);
             box.addView(tvReason);
 
-            if (!isSuite) {
+            if (!isSuiteAdvisory) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
@@ -700,10 +704,10 @@ public class SettingsActivity extends Activity {
                 row.setLayoutParams(aLp);
 
                 final Button btnDis = new Button(this);
-                btnDis.setText("Отключить модуль");
+                btnDis.setText(isSuiteActive ? ("Выключить герцовку в " + item.title) : "Отключить модуль");
                 btnDis.setAllCaps(false);
                 btnDis.setTextColor(Color.WHITE);
-                btnDis.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                btnDis.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
                 btnDis.setTypeface(Typeface.DEFAULT_BOLD);
                 btnDis.setBackground(roundedBox(ACCENT_RED, 0xFFFB7185, 9));
                 btnDis.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -717,12 +721,12 @@ public class SettingsActivity extends Activity {
                 });
                 row.addView(btnDis);
 
-                if (item.kind == ConflictDetector.Kind.XPOSED_DIRECT) {
+                if (item.kind == ConflictDetector.Kind.XPOSED_DIRECT || isSuiteActive) {
                     Button btnInfo = new Button(this);
                     btnInfo.setText("О приложении");
                     btnInfo.setAllCaps(false);
                     btnInfo.setTextColor(TEXT_MAIN);
-                    btnInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    btnInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
                     btnInfo.setTypeface(Typeface.DEFAULT_BOLD);
                     btnInfo.setBackground(roundedBox(BTN_DARK, BORDER_CARD, 9));
                     btnInfo.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -761,6 +765,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void disableConflictItem(final ConflictDetector.Item item, final Button btn) {
+        final boolean isSuiteFlags = (item.kind == ConflictDetector.Kind.XPOSED_SUITE_ACTIVE);
         if (btn != null) {
             btn.setEnabled(false);
             btn.setText("Отключаю...");
@@ -775,7 +780,9 @@ public class SettingsActivity extends Activity {
                         if (ok) {
                             Toast.makeText(
                                 SettingsActivity.this,
-                                "✓ Отключён: " + item.title + "! Выполните мягкий ребут (кнопка ниже).",
+                                isSuiteFlags
+                                    ? ("✓ Опции герцовки в " + item.title + " отключены (сам комбайн продолжает работать)! Выполните мягкий ребут.")
+                                    : ("✓ Отключён: " + item.title + "! Выполните мягкий ребут (кнопка ниже)."),
                                 Toast.LENGTH_LONG
                             ).show();
                             refreshConflictsAsync();
@@ -783,7 +790,7 @@ public class SettingsActivity extends Activity {
                         } else {
                             if (btn != null) {
                                 btn.setEnabled(true);
-                                btn.setText("Отключить модуль");
+                                btn.setText(isSuiteFlags ? ("Выключить герцовку в " + item.title) : "Отключить модуль");
                             }
                             Toast.makeText(
                                 SettingsActivity.this,
@@ -992,7 +999,9 @@ public class SettingsActivity extends Activity {
             ltpo144Row.setGravity(Gravity.CENTER_VERTICAL);
 
             TextView ltpo144Title = new TextView(this);
-            ltpo144Title.setText("🔋 LTPO 144 → 1 Гц (авто в простое)");
+            ltpo144Title.setText(getMaxSupportedDrmHz() >= 165
+                ? "🔋 Авто-LTPO в простое (144 / сток 165 → 1 Гц)"
+                : "🔋 LTPO 144 → 1 Гц (авто в простое)");
             ltpo144Title.setTextColor(TEXT_MAIN);
             ltpo144Title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             ltpo144Title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1027,7 +1036,9 @@ public class SettingsActivity extends Activity {
             ltpo144Box.addView(mTvLtpo144Status);
 
             TextView ltpo144Desc = new TextView(this);
-            ltpo144Desc.setText("В заводском DTBO у 144 Гц нет таблицы ADFR. Через 1.5 сек без касания модуль переводит экран в штатный LTPO 1–120 Гц (до 1 Гц), а при первом касании мгновенно возвращает 144 Гц. В играх и UfoHzTest отключается автоматически. Без ребута.");
+            ltpo144Desc.setText(getMaxSupportedDrmHz() >= 165
+                ? "Через 1.5–2 сек после отпускания пальца (PointerEventListener) переводит 144 Гц и стоковый 165 Гц (если не включён патч ADFR XML) в нативный LTPO 1–120 Гц (до 1 Гц), а при касании возвращает частоту за <1 мс. На 165 Гц с ADFR XML, на 185 Гц OC, в играх и UfoHzTest не мешает. Без ребута."
+                : "В заводском DTBO у 144 Гц нет таблицы ADFR. Через 1.5 сек после отпускания пальца переводит экран в штатный LTPO 1–120 Гц (до 1 Гц), а при касании мгновенно возвращает 144 Гц. В играх и UfoHzTest отключается автоматически. Без ребута.");
             ltpo144Desc.setTextColor(TEXT_MUTED);
             ltpo144Desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
             LinearLayout.LayoutParams d144Lp = new LinearLayout.LayoutParams(
@@ -1327,10 +1338,16 @@ public class SettingsActivity extends Activity {
         if (mTvLtpo144Status != null) {
             if (mLtpo144Idle) {
                 mTvLtpo144Status.setTextColor(0xFF86EFAC);
-                mTvLtpo144Status.setText("✓ АКТИВЕН (144 Гц при касании ↔ 1 Гц в простое · пауза в играх)");
+                if (getMaxSupportedDrmHz() >= 165) {
+                    mTvLtpo144Status.setText(mAdfr165Native1Hz
+                        ? "✓ АКТИВЕН (144 Гц ↔ 1 Гц · на 165 Гц работает прямой аппаратный 1 Гц)"
+                        : "✓ АКТИВЕН (144 и сток 165 Гц → 120 → 1 Гц в простое · пауза в играх)");
+                } else {
+                    mTvLtpo144Status.setText("✓ АКТИВЕН (144 Гц при касании ↔ 1 Гц в простое · пауза в играх)");
+                }
             } else {
                 mTvLtpo144Status.setTextColor(TEXT_MUTED);
-                mTvLtpo144Status.setText("Выкл (постоянные 144 Гц без сброса в простое)");
+                mTvLtpo144Status.setText("Выкл (без авто-сброса 144/165 Гц в 120 Гц в простое)");
             }
         }
         if (mSwEcoRender != null) {
@@ -1656,10 +1673,24 @@ public class SettingsActivity extends Activity {
             @Override
             public void run() {
                 final Ltpo165Patcher.Status st = Ltpo165Patcher.queryStatus();
+                final boolean native1Hz = (st.state == Ltpo165Patcher.State.STOCK_ALREADY_1HZ
+                    || st.state == Ltpo165Patcher.State.ACTIVE_MOUNTED);
+                if (st.state == Ltpo165Patcher.State.STOCK_ALREADY_1HZ
+                    || st.state == Ltpo165Patcher.State.ACTIVE_MOUNTED
+                    || st.state == Ltpo165Patcher.State.STOCK_CAPPED
+                    || st.state == Ltpo165Patcher.State.INSTALLED_NEED_REBOOT) {
+                    int want = native1Hz ? 1 : 0;
+                    int cur = Settings.Global.getInt(getContentResolver(), RefreshRateUnlockHook.KEY_ADFR_165_1HZ, -1);
+                    if (cur != want) {
+                        writeGlobalInt(RefreshRateUnlockHook.KEY_ADFR_165_1HZ, want);
+                    }
+                }
+                mAdfr165Native1Hz = native1Hz;
                 mUi.post(new Runnable() {
                     @Override
                     public void run() {
                         renderLtpo165Status(st);
+                        renderQuickRateUi();
                     }
                 });
             }
@@ -2752,14 +2783,18 @@ public class SettingsActivity extends Activity {
             }
             Ltpo165Patcher.Status ltpoSt = Ltpo165Patcher.queryStatus();
             if (ltpoSt.state == Ltpo165Patcher.State.STOCK_ALREADY_1HZ) {
+                mAdfr165Native1Hz = true;
                 sb.append("\nLTPO 165 Гц: 1 Гц с завода (").append(ltpoSt.currentValue).append(")");
             } else if (ltpoSt.state == Ltpo165Patcher.State.ACTIVE_MOUNTED) {
+                mAdfr165Native1Hz = true;
                 sb.append("\nLTPO 165 Гц: АКТИВЕН до 1 Гц (").append(ltpoSt.currentValue).append(")");
             } else if (ltpoSt.state == Ltpo165Patcher.State.INSTALLED_NEED_REBOOT) {
-                sb.append("\nLTPO 165 Гц: установлен (нужен ребут)");
+                mAdfr165Native1Hz = false;
+                sb.append("\nLTPO 165 Гц: ADFR XML установлен (нужен ребут) · пока работает авто-сброс 165→120→1 Гц");
             } else if (ltpoSt.state == Ltpo165Patcher.State.STOCK_CAPPED) {
-                sb.append("\nLTPO 165 Гц: сток ограничен (").append(ltpoSt.currentValue)
-                    .append(") · 💡 включите тумблер выше для экономии заряда!");
+                mAdfr165Native1Hz = false;
+                sb.append("\nLTPO 165 Гц: авто-сброс 165→120→1 Гц в простое ✓ (сток XML: ").append(ltpoSt.currentValue)
+                    .append(" · ADFR XML нужен для 1 Гц на 185 Гц OC)");
             }
         } else {
             sb.append("Panel ID: без Root (Root не обязателен для обновлений)");
@@ -2768,7 +2803,11 @@ public class SettingsActivity extends Activity {
         if (conflicts != null && !conflicts.isEmpty()) {
             sb.append("\nКонфликты: найдено ").append(conflicts.size()).append(" (см. карточку сверху)");
         } else {
+            String suiteNote = ConflictDetector.getLastCleanSuiteNote();
             sb.append("\nКонфликты: не найдены ✓");
+            if (suiteNote != null && !suiteNote.isEmpty()) {
+                sb.append(" (").append(suiteNote).append(')');
+            }
         }
         return sb.toString();
     }

@@ -19,11 +19,14 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.SparseArray;
 import android.view.Display;
+import android.view.MotionEvent;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -60,8 +63,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     public static final String KEY_LTPO_144_IDLE = "op16hz_ltpo_144_idle";
     public static final String KEY_EXP_DDIC_OC = "op16hz_exp_ddic_oc";
     public static final String KEY_ECO_RENDER_MODE = "op16hz_eco_render";
+    public static final String KEY_ADFR_165_1HZ = "op16hz_adfr165_1hz";
     public static final String KEY_HOOK_ALIVE_CODE = "op16hz_hook_code";
-    public static final int HOOK_VERSION_CODE = 32;
+    public static final int HOOK_VERSION_CODE = 33;
 
     // Hardware paths for systemless DDIC OC:
     // - OnePlus 16 (PYB110) AA688_P_3_A0041_dsc_cmd: panel_id 5c 04 00 -> P22 0xD8 (185 -> 199.7 Hz)
@@ -173,19 +177,47 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     private static volatile int PRIORITY_LAUNCHER_REQUEST = 85;
     private static volatile int PRIORITY_START_ANIMATION_BOOST = 90;
 
-    // Smart Idle LTPO for 144 Hz (mode=4): hardware DTBO timing@sdc_fhd_144 has no ADFR table on OP15/OP16,
-    // so after 1.5s without touch on non-game/non-benchmark apps, drop cleanly to 120 Hz (native 1-120 Hz LTPO)
-    // and snap back to 144 Hz on the first touch pixel.
+    // Smart Idle LTPO:
+    // - 144 Hz (mode=4): hardware DTBO timing@sdc_fhd_144 has no ADFR table on OP15/OP16 -> after 1.5s idle -> 120 Hz (1 Hz LTPO)
+    // - Stock 165 Hz (mode=7, non-OC, when ADFR XML is stock-capped at 33 Hz on OP15) -> after 2.0s idle -> 120 Hz (1 Hz LTPO)
+    //   Skipped automatically when ADFR XML already reaches 1 Hz (OP16 factory or OP15 with ADFR XML patch) or on 185 Hz DDIC OC!
     private static final long LTPO_144_IDLE_DELAY_MS = 1500L;
+    private static final long LTPO_165_IDLE_DELAY_MS = 2000L;
     private static final long LTPO_VIDEO_IDLE_DELAY_MS = 2000L;
+    private static final int[] NATIVE_SCENE_PRIORITIES = new int[]{121, 130, 140, 150};
     private static final ConcurrentHashMap<String, Boolean> sKeepAwake144PkgCache = new ConcurrentHashMap<>();
     private static volatile boolean sLtpo144IdleEnabled = true;
     private static volatile boolean sIdle144LtpoActive = false;
+    private static volatile boolean sIdle165LtpoActive = false;
     private static volatile boolean sVideoIdleLtpoActive = false;
     private static volatile boolean sFrontIsVideoApp = false;
+    private static volatile boolean sFingerTouching = false;
+    private static volatile boolean sPointerListenerBound = false;
+    private static volatile Boolean sAdfr165Allows1Hz = null;
     private static volatile long sLastTouchResetMs = 0L;
     private static volatile int sLtpo144LogCount = 0;
+    private static volatile int sLtpo165LogCount = 0;
     private static volatile int sVideoIdleLogCount = 0;
+    private static volatile int sKeyguardLogCount = 0;
+
+    // Cached reflection handles for OEM safety guards (DC dimming, PWM, stylus, display state, AOD/FP votes)
+    private static volatile boolean sOemSafetyInitDone = false;
+    private static volatile Object sDcControllerObj = null;
+    private static volatile Field sDcLimitField = null;
+    private static volatile Field sDisplayIdField = null;
+    private static volatile Field sDisplayInfoField = null;
+    private static volatile Field sDisplayStateField = null;
+    private static volatile Field sPwmStatusField = null;
+    private static volatile Field sPencilStateField = null;
+    private static volatile Field sCoreVotesField = null;
+
+    // Clean TouchIdle bridge handles (OPlusSurfaceFlingerController + OPlusExternalRefreshRateManager)
+    private static volatile Object sSfVrrController = null;
+    private static volatile Method sSfSendTouchIdlePause = null;
+    private static volatile Method sExtHandleTouchIdleConfig = null;
+    private static volatile Field sExtNativePauseField = null;
+    private static volatile Constructor<?> sTouchIdleBeanCopyCtor = null;
+    private static volatile Method[] sTouchIdleBeanDisableMethods = null;
 
     // Raised thermal refresh-rate policy (for unlocked 144/165/185/200 Hz modes):
     // - Stock ColorOS throttles at ~40-41 C (120 Hz) and ~43 C (90 Hz).
@@ -326,8 +358,17 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             if (!ltpo144 || sSettingMode != 4) {
                 sIdle144LtpoActive = false;
             }
+            int adfr165Hint = Settings.Global.getInt(cr, KEY_ADFR_165_1HZ, -1);
+            if (adfr165Hint == 1) {
+                sAdfr165Allows1Hz = Boolean.TRUE;
+            } else if (adfr165Hint == 0 && !isOfficialAA688Panel()) {
+                sAdfr165Allows1Hz = Boolean.FALSE;
+            }
             sExpDdicOcEnabled = Settings.Global.getInt(cr, KEY_EXP_DDIC_OC, 0) != 0;
             sEcoRenderMode = Settings.Global.getInt(cr, KEY_ECO_RENDER_MODE, 1) != 0;
+            if (!shouldUseIdle165To120(sSettingMode)) {
+                sIdle165LtpoActive = false;
+            }
 
             boolean lowPower = Settings.Global.getInt(cr, "low_power", 0) == 1;
             boolean superPs = Settings.System.getInt(cr, "super_powersave_mode_state", 0) == 1;
@@ -360,6 +401,73 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return pkg != null && !pkg.isEmpty() && VIDEO_APP_PACKAGES.contains(pkg);
     }
 
+    private static boolean isAdfr165Natively1Hz(Context ctx) {
+        Boolean cached = sAdfr165Allows1Hz;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        if (isOfficialAA688Panel()) {
+            sAdfr165Allows1Hz = Boolean.TRUE;
+            return true;
+        }
+        // Try reading the live mounted ADFR XML directly inside system_server
+        try {
+            File xmlFile = new File("/my_product/vendor/etc/multimedia_display_adfr2minfps_config.xml");
+            if (xmlFile.isFile() && xmlFile.canRead() && xmlFile.length() > 0 && xmlFile.length() < 262144) {
+                byte[] data = new byte[(int) xmlFile.length()];
+                int off = 0;
+                try (FileInputStream fis = new FileInputStream(xmlFile)) {
+                    while (off < data.length) {
+                        int n = fis.read(data, off, data.length - off);
+                        if (n <= 0) break;
+                        off += n;
+                    }
+                }
+                String xml = new String(data, 0, off, StandardCharsets.UTF_8);
+                int s = xml.indexOf("<reserve_minfps_level1>");
+                int e = (s >= 0) ? xml.indexOf("</reserve_minfps_level1>", s) : -1;
+                if (s >= 0 && e > s) {
+                    String val = xml.substring(s + "<reserve_minfps_level1>".length(), e).trim();
+                    String[] parts = val.split("\\s+");
+                    if (parts.length >= 2) {
+                        int t0 = Integer.parseInt(parts[0]);
+                        int t1 = Integer.parseInt(parts[1]);
+                        boolean ok1Hz = (t0 <= 1 && t1 <= 1);
+                        sAdfr165Allows1Hz = Boolean.valueOf(ok1Hz);
+                        XposedBridge.log(TAG + "ADFR 165Hz XML check: first2=" + t0 + " " + t1 + " -> native1Hz=" + ok1Hz);
+                        return ok1Hz;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // Fallback: hint synced by SettingsActivity / Ltpo165Patcher
+        try {
+            Context c = (ctx != null) ? ctx : sAppContext;
+            if (c != null) {
+                int hint = Settings.Global.getInt(c.getContentResolver(), KEY_ADFR_165_1HZ, -1);
+                if (hint == 1 || hint == 0) {
+                    boolean ok1Hz = (hint == 1);
+                    sAdfr165Allows1Hz = Boolean.valueOf(ok1Hz);
+                    return ok1Hz;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // Conservative default: OP15 family ships with 33 Hz stock floor on 165 Hz unless patched
+        boolean fallback = !isOp15FamilyPanel();
+        sAdfr165Allows1Hz = Boolean.valueOf(fallback);
+        return fallback;
+    }
+
+    private static boolean shouldUseIdle165To120(int mode) {
+        return sLtpo144IdleEnabled
+            && sEcoRenderMode
+            && mode == 7
+            && !sWantDdicOc
+            && !isAdfr165Natively1Hz(sAppContext);
+    }
+
     private static boolean shouldUseSmartVideoIdle(int mode) {
         if (sVideoAppHz != 0 || !sFrontIsVideoApp) {
             return false;
@@ -368,7 +476,155 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (mode == 4 && sLtpo144IdleEnabled) {
             return false;
         }
+        // Stock 165 Hz without ADFR XML 1 Hz is already handled by Smart Idle 165->120 (2.0s)
+        if (shouldUseIdle165To120(mode)) {
+            return false;
+        }
         return isUnlockedHighMode(mode) || (mode == 0 && sAutoTargetHz >= 144);
+    }
+
+    private static boolean isPrimaryDisplayPolicy(Object policy) {
+        if (policy == null) {
+            return false;
+        }
+        try {
+            Field f = sDisplayIdField;
+            if (f == null) {
+                Class<?> cur = policy.getClass();
+                while (cur != null && cur != Object.class) {
+                    try {
+                        f = cur.getDeclaredField("mDisplayId");
+                        f.setAccessible(true);
+                        sDisplayIdField = f;
+                        break;
+                    } catch (NoSuchFieldException ignored) {
+                        cur = cur.getSuperclass();
+                    }
+                }
+            }
+            if (f != null) {
+                return f.getInt(policy) == Display.DEFAULT_DISPLAY;
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static void initOemSafetyHandles(ClassLoader cl) {
+        if (sOemSafetyInitDone || cl == null) {
+            return;
+        }
+        sOemSafetyInitDone = true;
+        try {
+            Class<?> policyCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRatePolicyImpl", cl);
+            try {
+                Field f = policyCls.getDeclaredField("mDisplayInfo");
+                f.setAccessible(true);
+                sDisplayInfoField = f;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> infoCls = XposedHelpers.findClass("android.view.DisplayInfo", cl);
+                Field f = infoCls.getDeclaredField("state");
+                f.setAccessible(true);
+                sDisplayStateField = f;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> obsCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRatePolicyImpl$SettingsObserver", cl);
+                try {
+                    Field f = obsCls.getDeclaredField("mDisplayPwmStatus");
+                    f.setAccessible(true);
+                    sPwmStatusField = f;
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Field f = obsCls.getDeclaredField("mIpePencilState");
+                    f.setAccessible(true);
+                    sPencilStateField = f;
+                } catch (Throwable ignored) {
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> dcCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateDCController", cl);
+                Method getInst = dcCls.getDeclaredMethod("getInstance");
+                getInst.setAccessible(true);
+                sDcControllerObj = getInst.invoke(null);
+                Field lim = dcCls.getDeclaredField("mLimitMaxRefrashRateId");
+                lim.setAccessible(true);
+                sDcLimitField = lim;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> coreCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateCore", cl);
+                Field vf = null;
+                try {
+                    vf = coreCls.getDeclaredField("mActiveVotes");
+                } catch (NoSuchFieldException ignored) {
+                    try {
+                        vf = coreCls.getDeclaredField("mVotes");
+                    } catch (NoSuchFieldException ignored2) {
+                    }
+                }
+                if (vf != null) {
+                    vf.setAccessible(true);
+                    sCoreVotesField = vf;
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Protects native OEM display timing for Display OFF/DOZE, DC Dimming limits, PWM eye-care,
+     * stylus mode, and AOD/fingerprint-illumination/special-test votes (priorities 121/130/140/150).
+     */
+    private static boolean isOemSafetyGuardActive(Object policy) {
+        Object p = (policy != null) ? policy : sPolicyImpl;
+        try {
+            if (p != null && sDisplayInfoField != null && sDisplayStateField != null) {
+                Object info = sDisplayInfoField.get(p);
+                if (info != null && sDisplayStateField.getInt(info) != Display.STATE_ON) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (sDcControllerObj != null && sDcLimitField != null && sDcLimitField.getInt(sDcControllerObj) > 0) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object obs = sSettingsObserver;
+            if (obs != null) {
+                if (sPwmStatusField != null && sPwmStatusField.getInt(obs) == 1) {
+                    return true;
+                }
+                if (sPencilStateField != null && sPencilStateField.getInt(obs) == 1) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object core = sRefreshRateCore;
+            if (core != null && sCoreVotesField != null) {
+                SparseArray<?> votes = (SparseArray<?>) sCoreVotesField.get(core);
+                if (votes != null) {
+                    for (int prio : NATIVE_SCENE_PRIORITIES) {
+                        if (votes.get(prio) != null) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static boolean isCameraPackage(String pkg) {
@@ -425,7 +681,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return isGame;
     }
 
-    private static float getActiveCapHz() {
+    /** Hard caps that also bound Settings.System.peak_refresh_rate (battery, thermal, fixed video cap). */
+    private static float getHardCapHz() {
         float cap = 0.0f;
         if (sBatteryCapActive && sBatteryCapHz > 0) {
             cap = (float) sBatteryCapHz;
@@ -441,10 +698,19 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             float vid = (float) sVideoAppHz;
             cap = (cap <= 0.0f) ? vid : Math.min(cap, vid);
         }
+        return cap;
+    }
+
+    /** Effective policy cap including transient touch-idle LTPO downshifts (144/165/video -> 120 Hz -> 1 Hz). */
+    private static float getActiveCapHz() {
+        float cap = getHardCapHz();
         if (sVideoIdleLtpoActive && sVideoAppHz == 0 && sFrontIsVideoApp) {
             cap = (cap <= 0.0f) ? 120.0f : Math.min(cap, 120.0f);
         }
         if (sIdle144LtpoActive && sLtpo144IdleEnabled && sSettingMode == 4) {
+            cap = (cap <= 0.0f) ? 120.0f : Math.min(cap, 120.0f);
+        }
+        if (sIdle165LtpoActive && shouldUseIdle165To120(sSettingMode)) {
             cap = (cap <= 0.0f) ? 120.0f : Math.min(cap, 120.0f);
         }
         return cap;
@@ -528,6 +794,99 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return targetMode;
     }
 
+    /**
+     * Lightweight RAM-only policy re-pick (<1 ms, zero SettingsProvider DB writes).
+     * Used for touch-idle LTPO downshifts (144/165/video <-> 120 Hz).
+     */
+    private static void requestPolicyUpdateOnly(String reason) {
+        Object policy = sPolicyImpl;
+        if (policy != null) {
+            try {
+                XposedHelpers.callMethod(policy, "requestUpadate", reason);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        triggerPolicyRefresh(reason);
+    }
+
+    /**
+     * Registers a WindowManager PointerEventListener on primary DisplayContent (outside WM lock,
+     * on main looper) so we distinguish finger-held (DOWN/MOVE) from finger-lifted (UP/CANCEL)
+     * and wake from 144/165 Hz idle downshift on the very first touch pixel (<1 ms).
+     */
+    private static void attachPointerEventListenerIfReady(final Object policy) {
+        if (sPointerListenerBound || policy == null || !isPrimaryDisplayPolicy(policy)) {
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                if (sPointerListenerBound) {
+                    return;
+                }
+                try {
+                    Object displayContent = XposedHelpers.getObjectField(policy, "mDisplayContent");
+                    if (displayContent == null) {
+                        return;
+                    }
+                    ClassLoader dcCl = displayContent.getClass().getClassLoader();
+                    Class<?> listenerIface = Class.forName(
+                        "android.view.WindowManagerPolicyConstants$PointerEventListener", false, dcCl
+                    );
+                    Method register = displayContent.getClass().getMethod("registerPointerEventListener", listenerIface);
+                    Object proxy = Proxy.newProxyInstance(
+                        listenerIface.getClassLoader(),
+                        new Class<?>[]{listenerIface},
+                        new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                String name = m.getName();
+                                if ("onPointerEvent".equals(name) && args != null && args.length > 0 && args[0] instanceof MotionEvent) {
+                                    int action = ((MotionEvent) args[0]).getActionMasked();
+                                    if (action == MotionEvent.ACTION_DOWN
+                                        || action == MotionEvent.ACTION_POINTER_DOWN
+                                        || action == MotionEvent.ACTION_MOVE) {
+                                        boolean wasTouching = sFingerTouching;
+                                        sFingerTouching = true;
+                                        if (!wasTouching || sIdle144LtpoActive || sIdle165LtpoActive || sVideoIdleLtpoActive) {
+                                            DdicOverclockController ctrl = sDdicController;
+                                            if (ctrl != null) {
+                                                ctrl.onPointerDown();
+                                            }
+                                        }
+                                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                                        sFingerTouching = false;
+                                        DdicOverclockController ctrl = sDdicController;
+                                        if (ctrl != null) {
+                                            ctrl.onPointerUp();
+                                        }
+                                    }
+                                    return null;
+                                }
+                                if ("equals".equals(name)) {
+                                    return Boolean.valueOf(p == (args != null && args.length > 0 ? args[0] : null));
+                                }
+                                if ("hashCode".equals(name)) {
+                                    return Integer.valueOf(System.identityHashCode(p));
+                                }
+                                if ("toString".equals(name)) {
+                                    return "OP16HzUnlock$PointerEventListener";
+                                }
+                                return null;
+                            }
+                        }
+                    );
+                    register.invoke(displayContent, proxy);
+                    sPointerListenerBound = true;
+                    XposedBridge.log(TAG + "Bound PointerEventListener on primary DisplayContent for instant 144/165Hz idle wake");
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + "PointerEventListener bind skipped (using PMS fallback): " + t.getClass().getSimpleName());
+                }
+            }
+        });
+    }
+
     private static void triggerPolicyRefresh(String reason) {
         Object obs = sSettingsObserver;
         if (obs != null) {
@@ -544,7 +903,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
         }
-        if (reason == null || !reason.startsWith("ltpo144_")) {
+        if (reason == null || (!reason.startsWith("ltpo144_") && !reason.startsWith("ltpo165_"))) {
             notifyDdicSettingsChanged(reason);
         }
     }
@@ -1620,6 +1979,10 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private static boolean shouldPauseTouchIdle() {
+        // Never fight OEM safety guards (display OFF/DOZE, DC Dimming, PWM eye-care, stylus, AOD/fingerprint illumination)
+        if (isOemSafetyGuardActive(sPolicyImpl)) {
+            return false;
+        }
         // In active video players (Smart Video Idle or fixed 60/90/120 cap or native 120/90 Hz Smart mode),
         // OTI MUST stay enabled so ColorOS locks 60fps video cleanly to 60 Hz instead of bouncing 30<->120/165.
         if (sVideoIdleLtpoActive) {
@@ -1628,8 +1991,11 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         if (sVideoCapActive && sVideoAppHz > 0) {
             return false;
         }
-        // During Smart Idle LTPO in 144 Hz mode (dropped to 120 Hz idle slot), allow full native 1-120 Hz LTPO
+        // During Smart Idle LTPO in 144 Hz or stock 165 Hz mode (dropped to 120 Hz idle slot), allow full native 1-120 Hz LTPO
         if (sIdle144LtpoActive && sLtpo144IdleEnabled && sSettingMode == 4) {
+            return false;
+        }
+        if (sIdle165LtpoActive && shouldUseIdle165To120(sSettingMode)) {
             return false;
         }
         if (sVideoAppHz == 0 && sFrontIsVideoApp && !sWantDdicOc && (sSettingMode == 3 || sSettingMode == 1)) {
@@ -1663,6 +2029,35 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         return isKeepAwake144App(sAppContext, sFrontPkg);
     }
 
+    private static void replayNativeTouchIdleAsync() {
+        final Object mgr = sExternalRrMgr;
+        final Object sfCtrl = sSfVrrController;
+        if (mgr == null || sfCtrl == null) {
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    boolean nativePause = false;
+                    if (sExtNativePauseField != null) {
+                        nativePause = sExtNativePauseField.getBoolean(mgr);
+                    }
+                    if (sSfSendTouchIdlePause != null) {
+                        sSfSendTouchIdlePause.invoke(sfCtrl, Boolean.valueOf(nativePause));
+                    }
+                    if (sExtHandleTouchIdleConfig != null) {
+                        sExtHandleTouchIdleConfig.invoke(mgr, Boolean.FALSE);
+                    }
+                    if (sSfSendTouchIdlePause != null) {
+                        sSfSendTouchIdlePause.invoke(sfCtrl, Boolean.valueOf(nativePause));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
     private static void syncTouchIdlePause(boolean pause) {
         Object mgr = sExternalRrMgr;
         if (mgr == null) {
@@ -1675,6 +2070,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         try {
             XposedHelpers.callMethod(mgr, "notifyDisableOtiMode", Boolean.valueOf(pause));
             sLastOtiPaused = Boolean.valueOf(pause);
+            replayNativeTouchIdleAsync();
         } catch (Throwable t) {
             XposedBridge.log(TAG + "syncTouchIdlePause(" + pause + ") error: " + t);
         }
@@ -1856,7 +2252,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         private final Runnable mIdle144Runnable = new Runnable() {
             @Override
             public void run() {
-                if (!sLtpo144IdleEnabled || sSettingMode != 4 || sIdle144LtpoActive) {
+                if (!sLtpo144IdleEnabled || sSettingMode != 4 || sIdle144LtpoActive || sFingerTouching) {
                     return;
                 }
                 if (mLastDisplayState != Display.STATE_ON && mLastDisplayState != Display.STATE_UNKNOWN) {
@@ -1867,7 +2263,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     mHandler.postDelayed(this, Math.max(120L, rem));
                     return;
                 }
-                if (isKeepAwake144App(mContext, sFrontPkg) || isCameraOpeningSafe(sPolicyImpl)) {
+                if (isKeepAwake144App(mContext, sFrontPkg) || isCameraOpeningSafe(sPolicyImpl) || isOemSafetyGuardActive(sPolicyImpl)) {
                     return;
                 }
                 sIdle144LtpoActive = true;
@@ -1875,13 +2271,42 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     sLtpo144LogCount++;
                     XposedBridge.log(TAG + "LTPO 144Hz idle -> 120Hz native LTPO (1Hz), pkg=" + sFrontPkg);
                 }
-                triggerPolicyRefresh("ltpo144_idle");
+                if (sEcoRenderMode) {
+                    requestPolicyUpdateOnly("ltpo144_idle");
+                } else {
+                    triggerPolicyRefresh("ltpo144_idle");
+                }
+            }
+        };
+        private final Runnable mIdle165Runnable = new Runnable() {
+            @Override
+            public void run() {
+                if (sIdle165LtpoActive || sFingerTouching || !shouldUseIdle165To120(sSettingMode)) {
+                    return;
+                }
+                if (mLastDisplayState != Display.STATE_ON && mLastDisplayState != Display.STATE_UNKNOWN) {
+                    return;
+                }
+                long sinceTouch = SystemClock.uptimeMillis() - sLastTouchResetMs;
+                if (sinceTouch < LTPO_165_IDLE_DELAY_MS - 100L) {
+                    mHandler.postDelayed(this, Math.max(150L, LTPO_165_IDLE_DELAY_MS - sinceTouch));
+                    return;
+                }
+                if (isKeepAwake144App(mContext, sFrontPkg) || isCameraOpeningSafe(sPolicyImpl) || isOemSafetyGuardActive(sPolicyImpl)) {
+                    return;
+                }
+                sIdle165LtpoActive = true;
+                if (sLtpo165LogCount < 5) {
+                    sLtpo165LogCount++;
+                    XposedBridge.log(TAG + "LTPO 165Hz stock idle -> 120Hz native LTPO (1Hz), pkg=" + sFrontPkg);
+                }
+                requestPolicyUpdateOnly("ltpo165_idle");
             }
         };
         private final Runnable mIdleVideoRunnable = new Runnable() {
             @Override
             public void run() {
-                if (sVideoIdleLtpoActive || !shouldUseSmartVideoIdle(sSettingMode)) {
+                if (sVideoIdleLtpoActive || sFingerTouching || !shouldUseSmartVideoIdle(sSettingMode)) {
                     return;
                 }
                 if (mLastDisplayState != Display.STATE_ON && mLastDisplayState != Display.STATE_UNKNOWN) {
@@ -1978,11 +2403,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
 
                 private void onPolicyConfigChanged(final String src) {
                     boolean wasIdle144 = sIdle144LtpoActive;
+                    boolean wasIdle165 = sIdle165LtpoActive;
                     boolean wasVidIdle = sVideoIdleLtpoActive;
                     reloadPolicyConfigs(mResolver);
                     XposedBridge.log(TAG + "Policy config updated (" + src + "): auto=" + sAutoTargetHz
                         + " keep60=" + sAutoKeep60 + " video=" + sVideoAppHz + "Hz(active=" + sVideoCapActive + ")"
-                        + " ltpo144=" + sLtpo144IdleEnabled
+                        + " ltpoIdle=" + sLtpo144IdleEnabled + " eco=" + sEcoRenderMode
                         + " thermal=" + sThermalTriggerC + "C->" + sThermalCapHz
                         + " bat<=" + sBatteryThresholdPct + "%->" + sBatteryCapHz + " (active=" + sBatteryCapActive + ")"
                         + " powerSave=" + sPowerSaveHz + " (active=" + sPowerSaveActive + ")");
@@ -1996,6 +2422,10 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     if (!sLtpo144IdleEnabled && wasIdle144) {
                         sIdle144LtpoActive = false;
                         mHandler.removeCallbacks(mIdle144Runnable);
+                    }
+                    if (!shouldUseIdle165To120(sSettingMode) && wasIdle165) {
+                        sIdle165LtpoActive = false;
+                        mHandler.removeCallbacks(mIdle165Runnable);
                     }
                     if (sVideoAppHz != 0 && wasVidIdle) {
                         sVideoIdleLtpoActive = false;
@@ -2022,6 +2452,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_LTPO_144_IDLE), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_EXP_DDIC_OC), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_ECO_RENDER_MODE), false, policyCfgObserver);
+            mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_ADFR_165_1HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_TRIGGER_C), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_THERMAL_CAP_HZ), false, policyCfgObserver);
             mResolver.registerContentObserver(Settings.Global.getUriFor(KEY_BATTERY_LEVEL_PCT), false, policyCfgObserver);
@@ -2068,9 +2499,12 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             // Panel sleeping/off: cancel stale wake retries & idle timers
                             mWakeSeq++;
                             mWakeEpochConfirmed = false;
+                            sFingerTouching = false;
                             mHandler.removeCallbacks(mIdle144Runnable);
+                            mHandler.removeCallbacks(mIdle165Runnable);
                             mHandler.removeCallbacks(mIdleVideoRunnable);
                             sIdle144LtpoActive = false;
+                            sIdle165LtpoActive = false;
                             sVideoIdleLtpoActive = false;
                             if (newState == Display.STATE_OFF) {
                                 mDdic200Active = false;
@@ -2130,33 +2564,121 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             }, 1500L);
         }
 
-        void onUserTouchActivity() {
-            boolean need144 = sLtpo144IdleEnabled && sSettingMode == 4;
-            boolean needVid = shouldUseSmartVideoIdle(sSettingMode);
-            if (!need144 && !needVid && !sIdle144LtpoActive && !sVideoIdleLtpoActive) {
+        private void armIdleTimerLocked() {
+            if (sFingerTouching) {
                 return;
             }
-            if (sIdle144LtpoActive || sVideoIdleLtpoActive) {
+            if (mLastDisplayState != Display.STATE_ON && mLastDisplayState != Display.STATE_UNKNOWN) {
+                return;
+            }
+            if (sLtpo144IdleEnabled && sSettingMode == 4 && !isKeepAwake144App(mContext, sFrontPkg)) {
+                mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
+            } else if (shouldUseIdle165To120(sSettingMode) && !isKeepAwake144App(mContext, sFrontPkg)) {
+                mHandler.postDelayed(mIdle165Runnable, LTPO_165_IDLE_DELAY_MS);
+            } else if (shouldUseSmartVideoIdle(sSettingMode)) {
+                mHandler.postDelayed(mIdleVideoRunnable, LTPO_VIDEO_IDLE_DELAY_MS);
+            }
+        }
+
+        void onPointerDown() {
+            boolean need144 = sLtpo144IdleEnabled && sSettingMode == 4;
+            boolean need165 = shouldUseIdle165To120(sSettingMode);
+            boolean needVid = shouldUseSmartVideoIdle(sSettingMode);
+            if (!need144 && !need165 && !needVid && !sIdle144LtpoActive && !sIdle165LtpoActive && !sVideoIdleLtpoActive) {
+                return;
+            }
+            sLastTouchResetMs = SystemClock.uptimeMillis();
+            final boolean was144 = sIdle144LtpoActive;
+            final boolean was165 = sIdle165LtpoActive;
+            final boolean wasVid = sVideoIdleLtpoActive;
+            sIdle144LtpoActive = false;
+            sIdle165LtpoActive = false;
+            sVideoIdleLtpoActive = false;
+            mHandler.postAtFrontOfQueue(new Runnable() {
+                @Override
+                public void run() {
+                    mHandler.removeCallbacks(mIdle144Runnable);
+                    mHandler.removeCallbacks(mIdle165Runnable);
+                    mHandler.removeCallbacks(mIdleVideoRunnable);
+                    if (wasVid) {
+                        if (isDdicOcRequested(mResolver)) {
+                            triggerPolicyRefresh("video_idle_wake");
+                        } else {
+                            requestPolicyUpdateOnly("video_idle_wake");
+                        }
+                    } else if (was165 && sSettingMode == 7) {
+                        requestPolicyUpdateOnly("ltpo165_wake");
+                    } else if (was144 && sSettingMode == 4) {
+                        if (sEcoRenderMode) {
+                            requestPolicyUpdateOnly("ltpo144_wake");
+                        } else {
+                            triggerPolicyRefresh("ltpo144_wake");
+                        }
+                    }
+                }
+            });
+        }
+
+        void onPointerUp() {
+            boolean need144 = sLtpo144IdleEnabled && sSettingMode == 4;
+            boolean need165 = shouldUseIdle165To120(sSettingMode);
+            boolean needVid = shouldUseSmartVideoIdle(sSettingMode);
+            if (!need144 && !need165 && !needVid) {
+                return;
+            }
+            sLastTouchResetMs = SystemClock.uptimeMillis();
+            mHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    mHandler.removeCallbacks(mIdle144Runnable);
+                    mHandler.removeCallbacks(mIdle165Runnable);
+                    mHandler.removeCallbacks(mIdleVideoRunnable);
+                    armIdleTimerLocked();
+                }
+            });
+        }
+
+        void onUserTouchActivity() {
+            // If PointerEventListener is actively bound, it handles DOWN/UP directly with <1 ms accuracy
+            if (sPointerListenerBound) {
+                return;
+            }
+            boolean need144 = sLtpo144IdleEnabled && sSettingMode == 4;
+            boolean need165 = shouldUseIdle165To120(sSettingMode);
+            boolean needVid = shouldUseSmartVideoIdle(sSettingMode);
+            if (!need144 && !need165 && !needVid && !sIdle144LtpoActive && !sIdle165LtpoActive && !sVideoIdleLtpoActive) {
+                return;
+            }
+            if (sIdle144LtpoActive || sIdle165LtpoActive || sVideoIdleLtpoActive) {
                 final boolean was144 = sIdle144LtpoActive;
+                final boolean was165 = sIdle165LtpoActive;
                 final boolean wasVid = sVideoIdleLtpoActive;
                 sIdle144LtpoActive = false;
+                sIdle165LtpoActive = false;
                 sVideoIdleLtpoActive = false;
                 sLastTouchResetMs = SystemClock.uptimeMillis();
                 mHandler.postAtFrontOfQueue(new Runnable() {
                     @Override
                     public void run() {
                         mHandler.removeCallbacks(mIdle144Runnable);
+                        mHandler.removeCallbacks(mIdle165Runnable);
                         mHandler.removeCallbacks(mIdleVideoRunnable);
                         if (wasVid) {
-                            triggerPolicyRefresh("video_idle_wake");
+                            if (isDdicOcRequested(mResolver)) {
+                                triggerPolicyRefresh("video_idle_wake");
+                            } else {
+                                requestPolicyUpdateOnly("video_idle_wake");
+                            }
+                        } else if (was165 && sSettingMode == 7) {
+                            requestPolicyUpdateOnly("ltpo165_wake");
                         } else if (was144 && sSettingMode == 4) {
-                            triggerPolicyRefresh("ltpo144_wake");
+                            if (sEcoRenderMode) {
+                                requestPolicyUpdateOnly("ltpo144_wake");
+                            } else {
+                                triggerPolicyRefresh("ltpo144_wake");
+                            }
                         }
-                        if (sSettingMode == 4 && sLtpo144IdleEnabled && !isKeepAwake144App(mContext, sFrontPkg)) {
-                            mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
-                        } else if (shouldUseSmartVideoIdle(sSettingMode)) {
-                            mHandler.postDelayed(mIdleVideoRunnable, LTPO_VIDEO_IDLE_DELAY_MS);
-                        }
+                        armIdleTimerLocked();
                     }
                 });
                 return;
@@ -2170,15 +2692,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 @Override
                 public void run() {
                     mHandler.removeCallbacks(mIdle144Runnable);
+                    mHandler.removeCallbacks(mIdle165Runnable);
                     mHandler.removeCallbacks(mIdleVideoRunnable);
-                    if (mLastDisplayState != Display.STATE_ON && mLastDisplayState != Display.STATE_UNKNOWN) {
-                        return;
-                    }
-                    if (sLtpo144IdleEnabled && sSettingMode == 4 && !isKeepAwake144App(mContext, sFrontPkg)) {
-                        mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
-                    } else if (shouldUseSmartVideoIdle(sSettingMode)) {
-                        mHandler.postDelayed(mIdleVideoRunnable, LTPO_VIDEO_IDLE_DELAY_MS);
-                    }
+                    armIdleTimerLocked();
                 }
             });
         }
@@ -2188,18 +2704,28 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                 @Override
                 public void run() {
                     mHandler.removeCallbacks(mIdle144Runnable);
+                    mHandler.removeCallbacks(mIdle165Runnable);
                     mHandler.removeCallbacks(mIdleVideoRunnable);
                     boolean awake = (mLastDisplayState == Display.STATE_ON || mLastDisplayState == Display.STATE_UNKNOWN);
                     if (effMode == 4 && sLtpo144IdleEnabled) {
+                        sIdle165LtpoActive = false;
                         sVideoIdleLtpoActive = false;
-                        if (awake && !isKeepAwake144App(mContext, sFrontPkg)) {
+                        if (awake && !sFingerTouching && !isKeepAwake144App(mContext, sFrontPkg)) {
                             sLastTouchResetMs = SystemClock.uptimeMillis();
                             mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
                         }
+                    } else if (shouldUseIdle165To120(effMode)) {
+                        sIdle144LtpoActive = false;
+                        sVideoIdleLtpoActive = false;
+                        if (awake && !sFingerTouching && !isKeepAwake144App(mContext, sFrontPkg)) {
+                            sLastTouchResetMs = SystemClock.uptimeMillis();
+                            mHandler.postDelayed(mIdle165Runnable, LTPO_165_IDLE_DELAY_MS);
+                        }
                     } else {
                         sIdle144LtpoActive = false;
+                        sIdle165LtpoActive = false;
                         if (shouldUseSmartVideoIdle(effMode)) {
-                            if (awake) {
+                            if (awake && !sFingerTouching) {
                                 sLastTouchResetMs = SystemClock.uptimeMillis();
                                 mHandler.postDelayed(mIdleVideoRunnable, LTPO_VIDEO_IDLE_DELAY_MS);
                             }
@@ -2235,13 +2761,31 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         boolean keepAwake = isKeepAwake144App(mContext, pkgName);
                         if (sIdle144LtpoActive) {
                             sIdle144LtpoActive = false;
-                            triggerPolicyRefresh(keepAwake ? "ltpo144_keepawake_pkg" : "ltpo144_pkg_wake");
+                            requestPolicyUpdateOnly(keepAwake ? "ltpo144_keepawake_pkg" : "ltpo144_pkg_wake");
                             refreshed = true;
                         }
-                        if (!keepAwake && awake) {
+                        if (!keepAwake && awake && !sFingerTouching) {
                             sLastTouchResetMs = SystemClock.uptimeMillis();
                             mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
                         }
+                    }
+
+                    // 1b. Smart Idle LTPO 165 -> 120 Hz (stock OP15 without ADFR XML 1 Hz)
+                    if (shouldUseIdle165To120(sSettingMode)) {
+                        mHandler.removeCallbacks(mIdle165Runnable);
+                        boolean keepAwake = isKeepAwake144App(mContext, pkgName);
+                        if (sIdle165LtpoActive) {
+                            sIdle165LtpoActive = false;
+                            requestPolicyUpdateOnly(keepAwake ? "ltpo165_keepawake_pkg" : "ltpo165_pkg_wake");
+                            refreshed = true;
+                        }
+                        if (!keepAwake && awake && !sFingerTouching) {
+                            sLastTouchResetMs = SystemClock.uptimeMillis();
+                            mHandler.postDelayed(mIdle165Runnable, LTPO_165_IDLE_DELAY_MS);
+                        }
+                    } else if (sIdle165LtpoActive) {
+                        sIdle165LtpoActive = false;
+                        mHandler.removeCallbacks(mIdle165Runnable);
                     }
 
                     // 2. Smart Video Idle LTPO (sVideoAppHz == 0) for 165/185/200 Hz (and 144 Hz if global 144 idle is off)
@@ -2366,18 +2910,26 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
         private void onDisplayWake(final String source) {
             boolean want = isDdicOcRequested(mResolver);
             sWantDdicOc = want;
+            sFingerTouching = false;
             mHandler.removeCallbacks(mIdle144Runnable);
+            mHandler.removeCallbacks(mIdle165Runnable);
             mHandler.removeCallbacks(mIdleVideoRunnable);
-            boolean wasIdle = sIdle144LtpoActive || sVideoIdleLtpoActive;
+            boolean wasIdle = sIdle144LtpoActive || sIdle165LtpoActive || sVideoIdleLtpoActive;
             sIdle144LtpoActive = false;
+            sIdle165LtpoActive = false;
             sVideoIdleLtpoActive = false;
             if (wasIdle) {
-                triggerPolicyRefresh("idle_screen_on");
+                requestPolicyUpdateOnly("idle_screen_on");
             }
             if (sSettingMode == 4 && sLtpo144IdleEnabled) {
                 if (!isKeepAwake144App(mContext, sFrontPkg)) {
                     sLastTouchResetMs = SystemClock.uptimeMillis();
                     mHandler.postDelayed(mIdle144Runnable, LTPO_144_IDLE_DELAY_MS);
+                }
+            } else if (shouldUseIdle165To120(sSettingMode)) {
+                if (!isKeepAwake144App(mContext, sFrontPkg)) {
+                    sLastTouchResetMs = SystemClock.uptimeMillis();
+                    mHandler.postDelayed(mIdle165Runnable, LTPO_165_IDLE_DELAY_MS);
                 }
             } else if (shouldUseSmartVideoIdle(sSettingMode)) {
                 sLastTouchResetMs = SystemClock.uptimeMillis();
@@ -2567,7 +3119,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.23)...");
+        XposedBridge.log(TAG + "Hooking system_server refresh rate policy (universal OnePlus v2.24)...");
+        initOemSafetyHandles(cl);
 
         Class<?> coreClsForPrio = null;
         Class<?> voteClsForPrio = null;
@@ -2785,6 +3338,146 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Hook getDefaultRateId failed: " + t);
         }
 
+        // 1b. OplusRefreshRateConfigs.getDefaultMaxRate() + PreferredRefreshRateData.getPreferredRefreshRateId()
+        // Native OEM config-level lift (respects 60 Hz video, AOD, camera, thermal, DC dimming, PWM & stylus)
+        try {
+            Class<?> cfgCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRateConfigs", cl);
+            XposedHelpers.findAndHookMethod(cfgCls, "getDefaultMaxRate", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (isOemSafetyGuardActive(sPolicyImpl)) {
+                            return;
+                        }
+                        int mode = sSettingMode;
+                        float targetHz = isUnlockedHighMode(mode)
+                            ? rateIndexToHz(mode)
+                            : ((mode == 0 && sAutoTargetHz >= 144) ? rateIndexToHz(hzToRateIndex(sAutoTargetHz)) : 0.0f);
+                        if (targetHz <= 120.0f) {
+                            return;
+                        }
+                        float cap = getActiveCapHz();
+                        if (cap > 0.0f && cap < targetHz) {
+                            targetHz = cap;
+                        }
+                        if (sHighTempCapHz > 0.0f && sHighTempCapHz < targetHz) {
+                            targetHz = sHighTempCapHz;
+                        }
+                        Object origObj = param.getResult();
+                        if (origObj instanceof Float && ((Float) origObj).floatValue() + 0.5f < targetHz) {
+                            param.setResult(Float.valueOf(targetHz));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            Class<?> prefDataCls = XposedHelpers.findClass(
+                "com.android.server.wm.OplusRefreshRateConstants$PreferredRefreshRateData", cl
+            );
+            XC_MethodHook prefRateHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        int mode = sSettingMode;
+                        if (!isUnlockedHighMode(mode)) {
+                            return;
+                        }
+                        if (isOemSafetyGuardActive(sPolicyImpl) || isCameraOpeningSafe(sPolicyImpl) || isCameraPackage(sFrontPkg)) {
+                            return;
+                        }
+                        if (sVideoCapActive && sVideoAppHz > 0) {
+                            return;
+                        }
+                        if (sVideoIdleLtpoActive || (sIdle144LtpoActive && mode == 4) || (sIdle165LtpoActive && mode == 7)) {
+                            return;
+                        }
+                        if (param.args != null && param.args.length == 2 && param.args[0] instanceof Integer
+                            && ((Integer) param.args[0]).intValue() != 0) {
+                            return;
+                        }
+                        Object origObj = param.getResult();
+                        if (!(origObj instanceof Integer)) {
+                            return;
+                        }
+                        int origId = ((Integer) origObj).intValue();
+                        // Only lift lower high rates (120/144) -> selected high rate; leave 60 Hz video (2), 90 (1), 0 & AOD untouched
+                        if (origId != 3 && origId != 4) {
+                            return;
+                        }
+                        int targetMode = applyActiveCapToMode(mode);
+                        float targetHz = rateIndexToHz(targetMode);
+                        if (sHighTempCapHz > 0.0f && sHighTempCapHz < targetHz) {
+                            int htMode = hzToRateIndex(Math.round(sHighTempCapHz));
+                            if (htMode > 0) {
+                                targetMode = htMode;
+                                targetHz = rateIndexToHz(targetMode);
+                            }
+                        }
+                        float origHz = rateIndexToHz(origId);
+                        if (origHz > 0.0f && origHz + 0.5f < targetHz) {
+                            param.setResult(Integer.valueOf(targetMode));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            XposedBridge.hookAllMethods(prefDataCls, "getPreferredRefreshRateId", prefRateHook);
+        } catch (Throwable ignored) {
+        }
+
+        // 1c. OplusRefreshRatePolicyImpl.onSystemReady() & defaultPickPreferredId()
+        // Binds PointerEventListener on primary DisplayContent and performs clean RAM-only idle downshift (165/144/video -> 120 Hz -> 1 Hz)
+        try {
+            Class<?> policyCls = XposedHelpers.findClass("com.android.server.wm.OplusRefreshRatePolicyImpl", cl);
+            try {
+                XposedHelpers.findAndHookMethod(policyCls, "onSystemReady", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (isPrimaryDisplayPolicy(param.thisObject)) {
+                            sPolicyImpl = param.thisObject;
+                            attachPointerEventListenerIfReady(param.thisObject);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+            try {
+                XposedHelpers.findAndHookMethod(policyCls, "defaultPickPreferredId", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (!isPrimaryDisplayPolicy(param.thisObject)) {
+                                return;
+                            }
+                            sPolicyImpl = param.thisObject;
+                            if (!sPointerListenerBound) {
+                                attachPointerEventListenerIfReady(param.thisObject);
+                            }
+                            Object res = param.getResult();
+                            if (!(res instanceof Integer)) {
+                                return;
+                            }
+                            int raw = ((Integer) res).intValue();
+                            if (raw == 7 && sIdle165LtpoActive && shouldUseIdle165To120(sSettingMode)) {
+                                param.setResult(Integer.valueOf(3));
+                            } else if (raw == 4 && sIdle144LtpoActive && sLtpo144IdleEnabled && sSettingMode == 4) {
+                                param.setResult(Integer.valueOf(3));
+                            } else if (raw >= 4 && sVideoIdleLtpoActive && sVideoAppHz == 0 && sFrontIsVideoApp) {
+                                param.setResult(Integer.valueOf(3));
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable ignored) {
+        }
+
         // 2. OplusRefreshRatePolicyImpl.forceMaxRefreshRateSettings(int refreshId)
         try {
             XposedHelpers.findAndHookMethod(
@@ -2814,11 +3507,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
                             Object outer = XposedHelpers.getObjectField(param.thisObject, "this$0");
-                            if (outer == null) return;
+                            if (outer == null || !isPrimaryDisplayPolicy(outer)) return;
                             sPolicyImpl = outer;
+                            if (!sPointerListenerBound) {
+                                attachPointerEventListenerIfReady(outer);
+                            }
                             int settingMode = (Integer) XposedHelpers.callMethod(outer, "getCurrentSettingMode");
                             int orig = (Integer) param.getResult();
-                            if (isAodMode(orig)) {
+                            if (isAodMode(orig) || isOemSafetyGuardActive(outer)) {
                                 return;
                             }
                             try {
@@ -2849,6 +3545,69 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Hook getPickPreferredId failed: " + t);
         }
 
+        // 3a-kg. OplusRefreshRatePolicyImpl$PickRefreshRateData.getNormalModePickPreferredId(int)
+        // Enables smooth 144/165/185 Hz on visible lock screen (keyguard) while STATE_ON,
+        // keeping AOD, fingerprint illumination, DC dimming, PWM & thermal policy untouched downstream.
+        try {
+            XposedHelpers.findAndHookMethod(
+                "com.android.server.wm.OplusRefreshRatePolicyImpl$PickRefreshRateData", cl,
+                "getNormalModePickPreferredId", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            Object origObj = param.getResult();
+                            if (!(origObj instanceof Integer)) {
+                                return;
+                            }
+                            int orig = ((Integer) origObj).intValue();
+                            if (orig != 1 && orig != 3 && orig != 4) {
+                                return;
+                            }
+                            boolean fromKg = Boolean.TRUE.equals(XposedHelpers.getObjectField(param.thisObject, "mFocusFromKeyguard"));
+                            if (!fromKg) {
+                                return;
+                            }
+                            Object outer = XposedHelpers.getObjectField(param.thisObject, "this$0");
+                            if (outer == null || !isPrimaryDisplayPolicy(outer) || isOemSafetyGuardActive(outer)) {
+                                return;
+                            }
+                            int settingMode = (Integer) XposedHelpers.callMethod(outer, "getCurrentSettingMode");
+                            int targetMode = isUnlockedHighMode(settingMode)
+                                ? settingMode
+                                : ((settingMode == 0 && sAutoTargetHz >= 144) ? hzToRateIndex(sAutoTargetHz) : 0);
+                            if (targetMode <= 0) {
+                                return;
+                            }
+                            targetMode = applyActiveCapToMode(targetMode);
+                            float targetHz = rateIndexToHz(targetMode);
+                            if (sHighTempCapHz > 0.0f && sHighTempCapHz < targetHz) {
+                                int htMode = hzToRateIndex(Math.round(sHighTempCapHz));
+                                if (htMode > 0) {
+                                    targetMode = htMode;
+                                    targetHz = rateIndexToHz(targetMode);
+                                }
+                            }
+                            float origHz = rateIndexToHz(orig);
+                            if (origHz > 0.0f && origHz + 0.5f < targetHz) {
+                                try {
+                                    XposedHelpers.setIntField(param.thisObject, "mLastPickPreferredId", targetMode);
+                                } catch (Throwable ignored) {
+                                }
+                                param.setResult(Integer.valueOf(targetMode));
+                                if (sKeyguardLogCount < 3) {
+                                    sKeyguardLogCount++;
+                                    XposedBridge.log(TAG + "Keyguard rate lifted: " + orig + " -> " + targetMode);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            );
+        } catch (Throwable ignored) {
+        }
+
         // 3b. OplusRefreshRatePolicyImpl.getWindowPreferredModeId(int, DisplayInfo)
         try {
             Class<?> displayInfoClass = XposedHelpers.findClass("android.view.DisplayInfo", cl);
@@ -2859,10 +3618,13 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         try {
+                            if (!isPrimaryDisplayPolicy(param.thisObject)) {
+                                return;
+                            }
                             sPolicyImpl = param.thisObject;
                             int settingMode = (Integer) XposedHelpers.callMethod(param.thisObject, "getCurrentSettingMode");
                             int orig = (Integer) param.args[0];
-                            if (isAodMode(orig)) {
+                            if (isAodMode(orig) || isOemSafetyGuardActive(param.thisObject)) {
                                 return;
                             }
                             try {
@@ -2979,6 +3741,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             if (pickMode != 4 || !sLtpo144IdleEnabled) {
                                 sIdle144LtpoActive = false;
                             }
+                            if (effMode != prevMode || !shouldUseIdle165To120(pickMode)) {
+                                sIdle165LtpoActive = false;
+                            }
                             if (effMode != prevMode || !shouldUseSmartVideoIdle(pickMode)) {
                                 sVideoIdleLtpoActive = false;
                             }
@@ -2995,7 +3760,8 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             } catch (Throwable ignored) {
                             }
 
-                            if (!isUnlockedHighMode(effMode) || getActiveCapHz() > 0.0f) {
+                            float hardCap = getHardCapHz();
+                            if (!isUnlockedHighMode(effMode) || hardCap > 0.0f) {
                                 try {
                                     XposedHelpers.setFloatField(param.thisObject, "mOverridePeakRefreshRate", 0.0f);
                                 } catch (Throwable ignored) {
@@ -3009,25 +3775,26 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                     ctrl.onModeUpdatedIdle(effMode);
                                 }
                             }
-                            // Re-sync peak/min refresh rate immediately if Power Save or active cap changed (entered OR cleared!)
-                            float curCap = getActiveCapHz();
-                            boolean capChanged = Math.abs(curCap - sLastSyncedCapHz) > 0.5f;
-                            sLastSyncedCapHz = curCap;
-                            if (effMode != rawMode || curCap > 0.0f || capChanged) {
+                            // Re-sync peak/min refresh rate immediately if Power Save or hard cap changed (entered OR cleared!)
+                            boolean capChanged = Math.abs(hardCap - sLastSyncedCapHz) > 0.5f;
+                            sLastSyncedCapHz = hardCap;
+                            if (effMode != rawMode || hardCap > 0.0f || capChanged) {
                                 try {
                                     XposedHelpers.callMethod(param.thisObject, "updatePeakRefreshRate");
                                 } catch (Throwable ignored) {
                                 }
                             }
                             String logKey = rawMode + "/" + effMode + "/" + defRateId + "/" + sAutoTargetHz
-                                + "/" + Math.round(curCap) + "/" + sVideoCapActive + "/" + sIdle144LtpoActive
-                                + "/" + sVideoIdleLtpoActive + "/" + sPowerSaveActive + "/" + sPowerSaveHz;
+                                + "/" + Math.round(hardCap) + "/" + sVideoCapActive + "/" + sIdle144LtpoActive
+                                + "/" + sIdle165LtpoActive + "/" + sVideoIdleLtpoActive
+                                + "/" + sPowerSaveActive + "/" + sPowerSaveHz;
                             if (!logKey.equals(sLastSettingLogKey)) {
                                 sLastSettingLogKey = logKey;
                                 XposedBridge.log(TAG + "onRefreshRateSettingChange raw=" + rawMode + " eff=" + effMode
-                                    + " defId=" + defRateId + " auto=" + sAutoTargetHz + " cap=" + curCap
+                                    + " defId=" + defRateId + " auto=" + sAutoTargetHz + " hardCap=" + hardCap
                                     + " vid=" + sVideoCapActive + " idle144=" + sIdle144LtpoActive
-                                    + " vidIdle=" + sVideoIdleLtpoActive + " ps=" + sPowerSaveActive + "/" + sPowerSaveHz);
+                                    + " idle165=" + sIdle165LtpoActive + " vidIdle=" + sVideoIdleLtpoActive
+                                    + " ps=" + sPowerSaveActive + "/" + sPowerSaveHz);
                             }
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "onRefreshRateSettingChange error: " + t);
@@ -3070,6 +3837,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             if (pickMode != 4 || !sLtpo144IdleEnabled) {
                                 sIdle144LtpoActive = false;
                             }
+                            if (!shouldUseIdle165To120(pickMode)) {
+                                sIdle165LtpoActive = false;
+                            }
                             if (!shouldUseSmartVideoIdle(pickMode)) {
                                 sVideoIdleLtpoActive = false;
                             }
@@ -3080,7 +3850,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 notifyDdicSettingsChanged("updatePeakRefreshRate");
                             }
 
-                            float capHz = getActiveCapHz();
+                            // Only HARD caps (battery/thermal/fixed video) lower peak_refresh_rate;
+                            // transient touch-idle LTPO downshifts (144/165 -> 120) stay RAM-only inside policy!
+                            float capHz = getHardCapHz();
                             if (pickMode == 0) {
                                 float maxHz = (float) getMaxDrmHz(ctx);
                                 float peak = (capHz > 0.0f) ? Math.min(capHz, maxHz) : maxHz;
@@ -3166,8 +3938,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             Object weak = XposedHelpers.getObjectField(param.thisObject, "mOutter");
                             if (weak instanceof java.lang.ref.WeakReference) {
                                 Object out = ((java.lang.ref.WeakReference<?>) weak).get();
-                                if (out != null) {
+                                if (out != null && isPrimaryDisplayPolicy(out)) {
                                     sPolicyImpl = out;
+                                    attachPointerEventListenerIfReady(out);
                                 }
                             }
                         } catch (Throwable ignored) {
@@ -3185,12 +3958,25 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Hook SettingsObserver class failed: " + t);
         }
 
-        // 9. OPlusExternalRefreshRateManager (TouchIdle) -> pause 60 Hz idle drop while DDIC OC is active
-        // Prevents 60 <-> 200/185.5 Hz brightness flicker on every touch/pause and keeps VSyncTracker locked
+        // 9. OPlusExternalRefreshRateManager + OPlusSurfaceFlingerController (clean TouchIdle interception)
+        // Keeps OEM's retained TouchIdleBean untouched; clones outgoing config only when pausing TouchIdle
+        // (DDIC OC, games/UfoHzTest, or user-disabled Eco Render), and replays native config when resuming.
         try {
             Class<?> extMgrCls = XposedHelpers.findClass(
                 "com.oplus.vrr.OPlusExternalRefreshRateManager", cl
             );
+            try {
+                Method mHandle = extMgrCls.getDeclaredMethod("handleTouchIdleConfig", boolean.class);
+                mHandle.setAccessible(true);
+                sExtHandleTouchIdleConfig = mHandle;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Field fPause = extMgrCls.getDeclaredField("mTouchIdleShouldPause");
+                fPause.setAccessible(true);
+                sExtNativePauseField = fPause;
+            } catch (Throwable ignored) {
+            }
             XposedBridge.hookAllConstructors(extMgrCls, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
@@ -3230,17 +4016,83 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "Hook OPlusExternalRefreshRateManager failed: " + t);
         }
 
-        // 9b. PowerManagerService user touch activity hook -> Smart Idle LTPO (144 Hz global + 165/185/200 Hz video)
-        // Instant wake (<10 ms) on first touch pixel; after 1.5s (144 Hz) or 2.0s (video apps) without touch,
-        // drops cleanly to 120 Hz native LTPO + OTI (rock-solid 60 Hz on 60fps video, 1 Hz on static screen).
+        // 9a. OPlusSurfaceFlingerController outgoing TouchIdle clone guard (non-mutating)
+        try {
+            Class<?> sfCtrlCls = XposedHelpers.findClass("com.oplus.vrr.OPlusSurfaceFlingerController", cl);
+            Class<?> beanCls = XposedHelpers.findClass("com.oplus.vrr.bean.TouchIdleBean", cl);
+            try {
+                Method getInst = sfCtrlCls.getDeclaredMethod("getInstance");
+                getInst.setAccessible(true);
+                sSfVrrController = getInst.invoke(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method sendPause = sfCtrlCls.getDeclaredMethod("setTouchIdleShouldPause", boolean.class);
+                sendPause.setAccessible(true);
+                sSfSendTouchIdlePause = sendPause;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Constructor<?> copyCtor = beanCls.getDeclaredConstructor(beanCls);
+                copyCtor.setAccessible(true);
+                sTouchIdleBeanCopyCtor = copyCtor;
+                String[] swNames = new String[]{"setEnable", "setHwEnable", "setSwEnable", "setAdfrEnable"};
+                Method[] swMethods = new Method[swNames.length];
+                for (int i = 0; i < swNames.length; i++) {
+                    swMethods[i] = beanCls.getDeclaredMethod(swNames[i], boolean.class);
+                    swMethods[i].setAccessible(true);
+                }
+                sTouchIdleBeanDisableMethods = swMethods;
+            } catch (Throwable ignored) {
+            }
+            XposedHelpers.findAndHookMethod(sfCtrlCls, "setTouchIdleConfig", beanCls, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        sSfVrrController = param.thisObject;
+                        Object orig = param.args[0];
+                        if (orig == null || !shouldPauseTouchIdle()) {
+                            return;
+                        }
+                        Constructor<?> ctor = sTouchIdleBeanCopyCtor;
+                        Method[] dis = sTouchIdleBeanDisableMethods;
+                        if (ctor != null && dis != null) {
+                            Object clone = ctor.newInstance(orig);
+                            for (Method m : dis) {
+                                m.invoke(clone, Boolean.FALSE);
+                            }
+                            param.args[0] = clone;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(sfCtrlCls, "setTouchIdleShouldPause", boolean.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    sSfVrrController = param.thisObject;
+                    if (shouldPauseTouchIdle()) {
+                        param.args[0] = Boolean.TRUE;
+                    }
+                }
+            });
+            XposedBridge.log(TAG + "Hooked OPlusSurfaceFlingerController TouchIdle bridge");
+        } catch (Throwable ignored) {
+        }
+
+        // 9b. PowerManagerService user touch activity hook (fallback if PointerEventListener isn't bound)
         try {
             Class<?> pmsCls = XposedHelpers.findClass("com.android.server.power.PowerManagerService", cl);
             XC_MethodHook touchHook = new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    if (sPointerListenerBound) {
+                        return;
+                    }
                     boolean active144 = sLtpo144IdleEnabled && sSettingMode == 4;
+                    boolean active165 = shouldUseIdle165To120(sSettingMode);
                     boolean activeVid = sFrontIsVideoApp && sVideoAppHz == 0;
-                    if (!active144 && !activeVid && !sIdle144LtpoActive && !sVideoIdleLtpoActive) {
+                    if (!active144 && !active165 && !activeVid && !sIdle144LtpoActive && !sIdle165LtpoActive && !sVideoIdleLtpoActive) {
                         return;
                     }
                     int event = extractUserActivityEvent(param.args);
@@ -3355,6 +4207,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                         try {
                             if (param.args == null || param.args.length < 2) {
                                 return;
+                            }
+                            if (sRefreshRateCore == null) {
+                                sRefreshRateCore = param.thisObject;
                             }
                             int priorityIdx = -1;
                             int voteIdx = -1;
@@ -3555,7 +4410,9 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                             }
                             float curRate = XposedHelpers.getFloatField(vote, "mRefreshRate");
                             boolean allowUpgrade = targetHz > 0.0f
+                                && !isOemSafetyGuardActive(sPolicyImpl)
                                 && !(sIdle144LtpoActive && mode == 4)
+                                && !(sIdle165LtpoActive && mode == 7)
                                 && !sVideoIdleLtpoActive
                                 && !(sVideoCapActive && sVideoAppHz > 0);
                             float minUpgradeRate = explicitHigh ? 30.5f : (sAutoKeep60 ? 60.5f : 30.5f);
@@ -3587,7 +4444,7 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
     }
 
     private void hookSettings(final ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.23)...");
+        XposedBridge.log(TAG + "Hooking com.android.settings refresh rate UI (universal OnePlus v2.24)...");
 
         final String utilsName = "com.oplus.settings.feature.display.ScreenRefreshUtils";
         final String fragName = "com.oplus.settings.feature.display.ScreenRefreshRateFragment";
@@ -3805,7 +4662,14 @@ public class RefreshRateUnlockHook implements IXposedHookLoadPackage {
                                 float hz = rateIndexToHz(appliedMode);
                                 if (hz > 0.0f) {
                                     Settings.System.putFloat(cr, "peak_refresh_rate", hz);
-                                    Settings.System.putFloat(cr, "min_refresh_rate", hz);
+                                    boolean eco = true;
+                                    try {
+                                        eco = Settings.Global.getInt(cr, KEY_ECO_RENDER_MODE, 1) != 0;
+                                    } catch (Throwable ignored) {
+                                    }
+                                    int choice = getSecureIntUser0(cr, KEY_CHOICE_RATE, Math.round(hz));
+                                    boolean lockMin = isUnlockedHighMode(appliedMode) && (!eco || isSoftDdicOcRate(ctx, choice));
+                                    Settings.System.putFloat(cr, "min_refresh_rate", lockMin ? hz : 0.0f);
                                 }
                             }
                         } catch (Throwable ignored) {

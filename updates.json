@@ -1,9 +1,9 @@
 {
   "target": "com.op16.hzunlock",
-  "version": "2.23",
-  "versionCode": 32,
+  "version": "2.24",
+  "versionCode": 33,
   "updated_at": "2026-12-12",
-  "file": "OP16HzUnlock-2.23.apk",
-  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.23/OP16HzUnlock-2.23.apk",
-  "changelog": "Большой фикс автономности, нагрева и стабильности кадров! 1) Энергоэффективный рендер (вкл по умолчанию): в обычных приложениях (Telegram, браузер, чтение) больше НЕ отключается штатный OTI и не зажимается min_refresh_rate=165 — GPU и SurfaceFlinger свободно снижают renderRate в паузах, резко уменьшая нагрев и жор батареи; в играх, UfoHzTest и на 185/200 DDIC OC фиксация включается автоматически (есть тумблер в приложении без ребута). 2) On-demand RAM-патч SurfaceFlinger: VSyncPredictor патчится СТРОГО при активном DDIC-разгоне (185/200 Гц) и автоматически откатывается в 100% сток при переходе на Авто/60/90/120/144/165 Гц — полностью убирает подёргивания <60 Гц на 165 Гц и при нагреве ~35°C. 3) Термоконтроль по умолчанию возвращён на «Штатно» ColorOS (пользовательский порог 42–49°C по выбору) + корректный автооткат DDIC OC при срабатывании штатного охлаждения. 4) Добавлен ONextBox в детектор конфликтов и точная проверка активности хука system_server."
+  "file": "OP16HzUnlock-2.24.apk",
+  "url": "https://github.com/Tsifrokayf/OP16HzUnlock-144-Hz-185-Hz-Unlock-for-OnePlus-16-15-ColorOS-17-/releases/download/2.24/OP16HzUnlock-2.24.apk",
+  "changelog": "1) Авто-LTPO 165 → 120 → 1 Гц в простое из коробки (даже БЕЗ root-патча ADFR XML): через 2 сек после отпускания пальца (точный PointerEventListener на DisplayContent) стоковый 165 Гц на OnePlus 15 переходит в 120 Гц LTPO 1 Гц, а при касании возвращается в 165 Гц за <1 мс без единой записи в Settings DB (если включён ADFR XML или активен 185 Гц OC — работает прямой 1 Гц без переключения режима). 2) Плавные 144/165/185 Гц на экране блокировки (keyguard) + нативные хуки PreferredRefreshRateData и getDefaultMaxRate. 3) Защитные OEM-фильтры: модуль никогда не вмешивается в DC Dimming, ШИМ (mDisplayPwmStatus), стилус, AOD и подсветку отпечатка пальца + чистый клонирующий перехват OPlusSurfaceFlingerController.setTouchIdleConfig. 4) Починен детектор конфликтов для Modern Xposed API (META-INF/xposed/module.prop): видит ONextBox (com.mi.onextbox), проверяет его живые флаги герцовки и умеет в 1 клик выключить только их, не отключая сам ONextBox."
 }
